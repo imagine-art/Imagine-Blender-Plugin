@@ -139,6 +139,10 @@ class IAB_State(bpy.types.PropertyGroup):
     studio_count: bpy.props.IntProperty(name="Results", default=1, min=1, max=4,
                                         description="Images per Render frame")
     studio_shot_model: bpy.props.StringProperty(name="Shot model", default="")
+    studio_source: bpy.props.EnumProperty(
+        name="Source", default='CAMERA',
+        items=[('CAMERA', "Scene Camera", "Studio shows and renders what the scene camera sees"),
+               ('VIEW', "3D View", "Studio follows the 3D view as you navigate it")])
     studio_model: bpy.props.StringProperty(name="Model", default="")
     studio_motion: bpy.props.StringProperty(name="Motion", default="", description="How the picked image should move")
     distance_m: bpy.props.FloatProperty(name="Distance", default=40.0, min=0.1, soft_max=1000, unit='LENGTH',

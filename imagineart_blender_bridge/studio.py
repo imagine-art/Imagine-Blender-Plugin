@@ -129,6 +129,7 @@ def _draw_file(path, r, radius, s, cover=True):
 
 
 # ---------------- live camera ----------------
+@bpy.app.handlers.persistent  # survive opening a file (B-41)
 def _dg_update(scene, depsgraph):
     kinds = (bpy.types.Object, bpy.types.Mesh, bpy.types.Material, bpy.types.Camera, bpy.types.Light,
              bpy.types.World, bpy.types.Curve, bpy.types.NodeTree)
@@ -137,20 +138,22 @@ def _dg_update(scene, depsgraph):
         S["dg_at"] = time.time()
 
 
+@bpy.app.handlers.persistent
 def _frame_change(scene, *a):
     S["dg"] += 1
     S["dg_at"] = time.time()
 
 
 def capture_live():
-    """The scene camera to <state>/studio/live.png (an OpenGL render through the camera: free and quick)."""
+    """The scene camera (or the 3D view, by the Source setting) to <state>/studio/live.png: an OpenGL render, free."""
     sc = bpy.context.scene
-    if not sc.camera or not commands._view3d():
+    view = "viewport" if sc.iab.studio_source == 'VIEW' else "camera"
+    if (view == "camera" and not sc.camera) or not commands._view3d():
         return False
     d = os.path.join(link.state_dir(), "studio")
     os.makedirs(d, exist_ok=True)
     tmp = os.path.join(d, f"live_{time.time_ns()}.png")
-    commands.screenshot({"file": tmp, "view": "camera", "percentage": 50})
+    commands.screenshot({"file": tmp, "view": view, "percentage": 50})
     live = os.path.join(d, "live.png")
     os.replace(tmp, live)
     S["live_file"], S["live_at"] = live, time.time()
@@ -162,9 +165,13 @@ def _tick():
     if a is None:
         return None
     sp = a.spaces[0]
-    for flag in ("show_region_tool_header", "show_region_ui", "show_region_toolbar"):  # only the view and our header
-        if getattr(sp, flag, False):
-            setattr(sp, flag, False)
+    if getattr(sp, "show_region_tool_header", False):  # Blender's image tool bar has nothing for Studio
+        sp.show_region_tool_header = False
+    if bpy.context.scene.iab.studio_source == 'VIEW':  # following the 3D view: navigating it counts as a change
+        v = commands._view3d()
+        sig = tuple(round(x, 4) for row in v[2].data.view_matrix for x in row) if v and v[2].data else None
+        if sig != S.get("view_sig"):
+            S["view_sig"], S["dg"], S["dg_at"] = sig, S["dg"] + 1, time.time()
     if S["live_dg"] != S["dg"] and time.time() - S["dg_at"] > 0.3:
         try:
             capture_live()
@@ -212,7 +219,8 @@ def render_frame():
     if av:
         params[f["knobs"]["aspect"]] = av
     S["shown"] = None
-    _start("ia.image", prompt, [jobs.capture("camera")], params, sc.iab.studio_count)
+    _start("ia.image", prompt, [jobs.capture("viewport" if sc.iab.studio_source == 'VIEW' else "camera")], params,
+           sc.iab.studio_count)
 
 
 def playblast():
@@ -295,7 +303,7 @@ def use_shown(how):
     return gallery.place(item, ob.name if ob is not None and ob.type == 'MESH' else None)
 
 
-# ---------------- the view: the live camera or a render, and a strip of renders at the bottom ----------------
+# ---------------- the view: live camera or a render; a strip of renders; the prompt box at the bottom ----------------
 def _fit_rect(r, aspect):
     x, y, w, h = r
     if w / max(h, 1) > aspect:
@@ -320,6 +328,80 @@ def _label(jid):
     return ("Shot " if j.get("feature") == "ia.shot" else "Render ") + str(S["renders"].index(jid) + 1)
 
 
+def _button(name, r, label, s, primary=False, enabled=True):
+    hov = S.get("hover") == name and enabled
+    if primary:
+        fill = (0.33, 0.47, 0.85, 1.0) if enabled else (0.33, 0.47, 0.85, 0.35)  # Blender's selection blue
+        if hov:
+            fill = (0.40, 0.54, 0.92, 1.0)
+    else:
+        fill = (1, 1, 1, 0.16) if hov else (1, 1, 1, 0.09)
+    _rrect(r, 5 * s, fill)
+    _text(r[0] + (r[2] - _tw(label, 12 * s)) / 2, r[1] + r[3] / 2 - 4.5 * s, label, 12 * s,
+          C_TEXT if enabled else C_DIM)
+    if enabled:
+        S["hits"][name] = r
+
+
+# the prompt box: wrapped lines that remember where each starts in the text (for the cursor)
+def _wrap_idx(text, size, width):
+    lines, start, i = [], 0, 0
+    last_space = -1
+    while i < len(text):
+        if text[i] == " ":
+            last_space = i
+        if _tw(text[start:i + 1], size) > width and i > start:
+            cut = last_space + 1 if last_space >= start else i
+            lines.append((start, text[start:cut]))
+            start, last_space = cut, -1
+            i = cut
+            continue
+        i += 1
+    lines.append((start, text[start:]))
+    return lines
+
+
+def _draw_prompt(box, s):
+    x, y, w, h = box
+    sc = bpy.context.scene
+    text = sc.iab.studio_prompt
+    editing = S.get("edit")
+    _rrect(box, 8 * s, (0.09, 0.09, 0.095, 1.0), (0.33, 0.47, 0.85, 1.0) if editing else (1, 1, 1, 0.14),
+           1.5 if editing else 1.0)
+    S["hits"]["prompt"] = (x, y, w - 250 * s, h)
+    bw = 236 * s
+    tx, tw = x + 14 * s, w - bw - 34 * s
+    size, lh = 13 * s, 19 * s
+    if not text and not editing:
+        _text(tx, y + h - 26 * s, "Describe the look, e.g. golden hour, wet cobblestones, 35 mm photo", size, C_DIM)
+    else:
+        lines = _wrap_idx(text, size, tw)[-3:] if text else [(0, "")]
+        ty = y + h - 26 * s
+        cur = min(S.get("cursor", len(text)), len(text))
+        for st, ln in lines:
+            _text(tx, ty, ln, size, C_TEXT)
+            if editing and st <= cur <= st + len(ln) and int(time.time() * 2) % 2 == 0:
+                cx = tx + _tw(ln[:cur - st], size)
+                _rrect((cx, ty - 3 * s, 1.5 * s, 16 * s), 0, C_TEXT)
+            ty -= lh
+    hint = "Enter: done   ·   Esc: cancel" if editing else ""
+    if hint:
+        _text(tx, y + 8 * s, hint, 10 * s, C_DIM)
+    # the buttons inside the box
+    ok = bool(text.strip()) and (sc.camera is not None or sc.iab.studio_source == 'VIEW')
+    n = sc.iab.studio_count
+    c1 = cost_text("ia.image", n, sc.iab.studio_model)
+    c2 = cost_text("ia.shot", 1, sc.iab.studio_shot_model or catalog.get("ia.shot")["defaults"]["model"])
+    bx = x + w - bw - 10 * s
+    bh = 30 * s
+    by = y + h - bh - 10 * s
+    _button("render", (bx, by, bw, bh), "Render Frame" + (f" ×{n}" if n > 1 else "") + (f"  ·  {c1}" if c1 else ""),
+            s, primary=True, enabled=ok)
+    _button("shot", (bx, by - bh - 6 * s, bw - 36 * s, bh), "Render Shot" + (f"  ·  {c2}" if c2 else ""), s,
+            enabled=ok and sc.camera is not None)
+    _button("settings", (bx + bw - 30 * s, by - bh - 6 * s, 30 * s, bh), "...", s)
+
+
 def draw():
     area = bpy.context.area
     if area is None or area.as_pointer() != S["area"]:
@@ -327,20 +409,31 @@ def draw():
     region = bpy.context.region
     s = bpy.context.preferences.system.ui_scale
     W, H = region.width, region.height
-    _rrect((0, 0, W, H), 0, C_BG)
+    ui = next((x for x in area.regions if x.type == 'UI'), None)
+    side = ui.width if ui is not None and ui.width > 1 and bpy.context.preferences.system.use_region_overlap else 0
+    W -= side
+    _rrect((0, 0, region.width, H), 0, C_BG)
+    S["hits"] = {}
     pad = 12 * s
-    strip_h = 76 * s if S["renders"] else 0
-    r = _fit_rect((pad, pad + strip_h, W - 2 * pad, H - 2 * pad - strip_h), _camera_aspect())
-    S["stage"], S["hits"] = r, {}
+    prompt_h = 96 * s
+    strip_h = 64 * s if S["renders"] else 0
+    _draw_prompt((pad, pad, W - 2 * pad, prompt_h), s)
+    y0 = pad + prompt_h + 10 * s
+    if strip_h:
+        _draw_strip((pad, y0, W - 2 * pad, strip_h), s)
+        y0 += strip_h + 10 * s
+    r = _fit_rect((pad, y0, W - 2 * pad, H - y0 - pad), _camera_aspect())
+    S["stage"] = r
     live, busy = S["live_file"], S["live_dg"] != S["dg"]
     j = shown_job()
+    src = "3D View" if bpy.context.scene.iab.studio_source == 'VIEW' else "Camera"
     if j is None:
         if live:
             _draw_file(live, r, 6 * s, s)
         else:
             t = "Add a camera to the scene" if not bpy.context.scene.camera else "Starting the live view..."
             _text(r[0] + (r[2] - _tw(t, 12 * s)) / 2, r[1] + r[3] / 2, t, 12 * s, C_DIM)
-        _chip(r[0] + 10 * s, r[1] + r[3] - 32 * s, "Live", C_BUSY if busy else C_LIVE, s)
+        _chip(r[0] + 10 * s, r[1] + r[3] - 32 * s, f"Live  ·  {src}", C_BUSY if busy else C_LIVE, s)
     else:
         f = j["files"][0]
         _draw_file(f, r, 6 * s, s)
@@ -354,8 +447,6 @@ def draw():
             _line([(cut, r[1]), (cut, r[1] + r[3])], C_TEXT, 1.5)
         hint = "" if _is_video(f) else "  ·  drag to compare"
         _chip(r[0] + 10 * s, r[1] + r[3] - 32 * s, _label(j["id"]) + hint, None, s)
-    if strip_h:
-        _draw_strip((pad, pad, W - 2 * pad, strip_h - 10 * s), s)
     msg, t = S["flash"]
     if msg and time.time() - t < 3:
         mw = _tw(msg, 12 * s) + 24 * s
@@ -395,7 +486,7 @@ def _draw_strip(box, s):
                 _text(cx + (tw - _tw(word, 10 * s)) / 2, y + 6 * s, word, 10 * s, C_DIM)
         if on:
             _rrect(t, 5 * s, None, C_LIVE if key == "live" else C_TEXT, 2.0)
-        S["hits"][key] = t
+        S["hits"]["strip:" + key] = t
         cx += tw + 6 * s
 
 
@@ -413,8 +504,72 @@ def strip_click(key):
         _flash("Trying again")
 
 
+def _toggle_sidebar():
+    w, a = find_area()
+    if a is not None:
+        a.spaces[0].show_region_ui = not a.spaces[0].show_region_ui
+
+
+def canvas_click(name):
+    if name.startswith("strip:"):
+        strip_click(name[6:])
+    elif name == "prompt":
+        S["edit"], S["cursor"] = True, len(bpy.context.scene.iab.studio_prompt)
+    elif name == "render":
+        render_frame()
+    elif name == "shot":
+        _flash("Recording the shot...")
+
+        def go():
+            try:
+                render_shot()
+            except Exception as e:
+                _flash(f"{e}"[:90])
+        bpy.app.timers.register(go, first_interval=0.15)
+    elif name == "settings":
+        _toggle_sidebar()
+
+
+def _type(event):
+    """Typing in the prompt box. Returns True when the key was used."""
+    s = bpy.context.scene.iab
+    t, cur = s.studio_prompt, min(S.get("cursor", 0), len(s.studio_prompt))
+    mod = event.ctrl or event.oskey
+    k = event.type
+    if k in ('RET', 'NUMPAD_ENTER', 'ESC'):
+        if k == 'ESC':
+            s.studio_prompt = S.get("before", t)
+        S["edit"] = False
+        return True
+    if mod and k == 'V':
+        clip = bpy.context.window_manager.clipboard.replace("\n", " ")
+        s.studio_prompt, S["cursor"] = t[:cur] + clip + t[cur:], cur + len(clip)
+    elif mod and k == 'C':
+        bpy.context.window_manager.clipboard = t
+    elif mod and k in ('A', 'BACK_SPACE'):  # clear all
+        s.studio_prompt, S["cursor"] = "", 0
+    elif k == 'BACK_SPACE':
+        if cur:
+            s.studio_prompt, S["cursor"] = t[:cur - 1] + t[cur:], cur - 1
+    elif k == 'DEL':
+        s.studio_prompt = t[:cur] + t[cur + 1:]
+    elif k == 'LEFT_ARROW':
+        S["cursor"] = max(0, cur - 1)
+    elif k == 'RIGHT_ARROW':
+        S["cursor"] = min(len(t), cur + 1)
+    elif k in ('HOME', 'UP_ARROW'):
+        S["cursor"] = 0
+    elif k in ('END', 'DOWN_ARROW'):
+        S["cursor"] = len(t)
+    elif event.unicode and not mod and event.unicode.isprintable():
+        s.studio_prompt, S["cursor"] = t[:cur] + event.unicode + t[cur:], cur + len(event.unicode)
+    else:
+        return False
+    return True
+
+
 class IAB_OT_studio_input(bpy.types.Operator):
-    """Clicks in the Studio view: the strip picks what to show; drag across a render to compare with live"""
+    """Mouse and typing in the Studio view: the prompt box, its buttons, the strip, the compare drag"""
     bl_idname = "iab.studio_input"
     bl_label = "Studio input"
     bl_options = {'INTERNAL'}
@@ -432,24 +587,40 @@ class IAB_OT_studio_input(bpy.types.Operator):
         region = next(r for r in area.regions if r.type == 'WINDOW')
         px, py = event.mouse_x - region.x, event.mouse_y - region.y
         inside = 0 <= px <= region.width and 0 <= py <= region.height
-        if event.type == 'MOUSEMOVE' and S["drag"]:
-            r = S["stage"]
-            S["split"] = min(1.0, max(0.0, (px - r[0]) / r[2]))
-            redraw()
-            return {'RUNNING_MODAL'}
+        hits = S.get("hits", {})
+        if S.get("edit") and event.value == 'PRESS' and event.type not in ('LEFTMOUSE', 'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'):
+            if _type(event):
+                redraw()
+                return {'RUNNING_MODAL'}  # typing never reaches Blender's shortcuts
+        if event.type == 'MOUSEMOVE':
+            if S["drag"]:
+                r = S["stage"]
+                S["split"] = min(1.0, max(0.0, (px - r[0]) / r[2]))
+                redraw()
+                return {'RUNNING_MODAL'}
+            name = next((n for n, t in hits.items() if inside and _inside(t, px, py)), None)
+            if name != S.get("hover"):
+                S["hover"] = name
+                redraw()
+            return {'PASS_THROUGH'}
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE' and S["drag"]:
             S["drag"] = False
             return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and inside:
-            for key, t in S.get("hits", {}).items():
-                if _inside(t, px, py):
-                    try:
-                        strip_click(key)
-                    except Exception as e:
-                        _flash(f"{e}"[:90])
-                    _redraw_header()
-                    redraw()
-                    return {'RUNNING_MODAL'}
+            name = next((n for n, t in hits.items() if n != "prompt" and _inside(t, px, py)), None) or \
+                ("prompt" if "prompt" in hits and _inside(hits["prompt"], px, py) else None)
+            if name != "prompt":
+                S["edit"] = False
+            if name:
+                if name == "prompt" and not S.get("edit"):
+                    S["before"] = context.scene.iab.studio_prompt
+                try:
+                    canvas_click(name)
+                except Exception as e:
+                    _flash(f"{e}"[:90])
+                _redraw_header()
+                redraw()
+                return {'RUNNING_MODAL'}
             r = S["stage"]
             if r and shown_job() and _inside(r, px, py):
                 S["drag"] = True
@@ -562,64 +733,56 @@ class IAB_OT_studio_pick_model(bpy.types.Operator):
 
 
 class IAB_PT_studio_settings(bpy.types.Panel):
-    """Studio settings (the gear in the Studio header)"""
+    """Studio settings, in the Studio view's sidebar (N)"""
     bl_space_type = 'IMAGE_EDITOR'
-    bl_region_type = 'HEADER'
+    bl_region_type = 'UI'
+    bl_category = "ImagineArt"
     bl_label = "Studio Settings"
-    bl_ui_units_x = 14
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.as_pointer() == S["area"]
 
     def draw(self, context):
         s = context.scene.iab
-        col = self.layout.column()
-        col.label(text="Render Frame")
-        col.operator("iab.studio_pick_model", text=s.studio_model or "ImagineArt default", icon='IMAGE_DATA').kind = "image"
-        col.prop(s, "studio_count", text="Images")
-        col.separator()
-        col.label(text="Render Shot")
-        col.operator("iab.studio_pick_model", text=s.studio_shot_model or catalog.get("ia.shot")["defaults"]["model"],
-                     icon='FILE_MOVIE').kind = "video_ref"
         sc = context.scene
+        lay = self.layout
+        lay.use_property_split = True
+        lay.use_property_decorate = False
+        lay.prop(s, "studio_source", text="Live From")
+        col = lay.column(heading="Render Frame")
+        row = col.row(align=True)
+        row.label(text="Model")
+        row.operator("iab.studio_pick_model", text=s.studio_model or "ImagineArt default", icon='IMAGE_DATA').kind = "image"
+        col.prop(s, "studio_count", text="Images")
+        col = lay.column(heading="Render Shot")
+        row = col.row(align=True)
+        row.label(text="Model")
+        row.operator("iab.studio_pick_model", text=s.studio_shot_model or catalog.get("ia.shot")["defaults"]["model"],
+                     icon='FILE_MOVIE').kind = "video_ref"
         col.label(text=f"Frames {sc.frame_start}-{sc.frame_end}  ({_shot_seconds():.1f} s)")
-        col.separator()
-        col.label(text="Animate")
-        col.prop(s, "studio_motion", text="", placeholder="slow push-in, natural motion")
+        lay.prop(s, "studio_motion", text="Animate", placeholder="slow push-in, natural motion")
         bt = account.balance_text().split(" · ")[0]
         if bt:
-            col.separator()
-            col.label(text=bt)
+            lay.label(text=bt)
 
 
-# ---------------- the header: the prompt box and the buttons ----------------
+# ---------------- the header ----------------
 def draw_header(layout, context):
-    """Live | the prompt box + settings | Render Frame, Render Shot | (with a render shown) a Next menu."""
-    sc = context.scene
-    s = sc.iab
+    """Live | (a render shown) Next menu | the sidebar toggle."""
     j = shown_job()
     row = layout.row(align=True)
     if j:
-        row.operator("iab.studio", text="Live", icon='OUTLINER_OB_CAMERA').do = "live"
+        row.operator("iab.studio", text="Back to Live", icon='OUTLINER_OB_CAMERA').do = "live"
     else:
-        row.label(text="Live", icon='REC' if sc.camera else 'ERROR')
-    n = s.studio_count
-    c1 = cost_text("ia.image", n, s.studio_model)
-    c2 = cost_text("ia.shot", 1, s.studio_shot_model or catalog.get("ia.shot")["defaults"]["model"])
-    t1 = "Render Frame" + (f" ×{n}" if n > 1 else "") + (f" ({c1})" if c1 else "")
-    t2 = "Render Shot" + (f" ({c2})" if c2 else "")
-    # the prompt box takes what is left of the header (units of 20 px)
-    unit = 20 * context.preferences.system.ui_scale
-    fixed = 4 + 2 + (len(t1) + len(t2)) * 0.45 + 7 + (6 if j else 0)
-    box = layout.row(align=True)
-    box.ui_units_x = max(8, min(36, context.region.width / unit - fixed))
-    box.prop(s, "studio_prompt", text="", placeholder="Describe the look...")
-    box.popover(panel="IAB_PT_studio_settings", text="", icon='PREFERENCES')
-    row = layout.row(align=True)
-    row.enabled = bool(s.studio_prompt.strip()) and sc.camera is not None
-    row.operator("iab.studio", text=t1, icon='RENDER_STILL').do = "render"
-    row.operator("iab.studio", text=t2, icon='RENDER_ANIMATION').do = "shot"
+        src = "3D View" if context.scene.iab.studio_source == 'VIEW' else "Camera"
+        row.label(text=f"ImagineArt Studio  ·  Live from {src}", icon='REC')
     if j:
         nx = layout.row()
         nx.ui_units_x = 4.5
         nx.menu("IAB_MT_studio_use", text="Next", icon='FORWARD')
+    layout.separator_spacer()
+    layout.prop(context.space_data, "show_region_ui", text="", icon='PREFERENCES')
 
 
 _orig = {}
@@ -686,7 +849,7 @@ class IAB_OT_studio_open(bpy.types.Operator):
         if hasattr(sp, "ui_mode"):
             sp.ui_mode = 'VIEW'
         for flag, on in (("show_region_header", True), ("show_region_toolbar", False),
-                         ("show_region_tool_header", False), ("show_region_ui", False)):
+                         ("show_region_tool_header", False), ("show_region_ui", False)):  # N opens the settings
             if hasattr(sp, flag):
                 setattr(sp, flag, on)
         S["area"] = area.as_pointer()
@@ -697,7 +860,7 @@ class IAB_OT_studio_open(bpy.types.Operator):
         if link.state["status"] != "connected" and link.install_info():
             link.connect(for_user=True)
         if not bpy.app.timers.is_registered(_tick):
-            bpy.app.timers.register(_tick, first_interval=0.2)
+            bpy.app.timers.register(_tick, first_interval=0.2, persistent=True)
         return {'FINISHED'}
 
 
