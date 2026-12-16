@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Generations gallery in the 3D viewport.
 
-A "Generations" button sits at the bottom right of every 3D viewport. It opens a drawer with everything generated
+A "Generations" button sits at the bottom right of every 3D viewport. It opens a landscape strip along the
+bottom of the viewport (scroll sideways with the wheel, a trackpad swipe or by dragging its background) with everything generated
 (by the user or an agent, on fal or ImagineArt): thumbnails in a grid, newest first, running jobs on top, filter
 chips (All, Images, Video, 3D, Worlds).
 
@@ -291,21 +292,22 @@ def _visible_span(area, region):
     return x0, x1
 
 
+TILE = 118  # preview size in px at UI scale 1
+
+
 def layout(area, region):
     s = _scale()
     x0, x1 = _visible_span(area, region)
-    m = 14 * s
+    m = 12 * s
     pill_h = 34 * s
     n_done = len(jobs.gallery_items())
     label = f"Generations  {n_done}" if n_done else "Generations"
     pill_w = _tw(label, 13 * s) + 54 * s
     L = {"s": s, "pill": (x1 - m - pill_w, m, pill_w, pill_h), "pill_label": label}
     if G["open"]:
-        nav = 64 * s  # the navigation gizmo and its zoom/pan buttons stay usable
-        w = min(330 * s, (x1 - x0) - 2 * m - nav)
-        top = region.height - 60 * s
-        bottom = m + pill_h + 10 * s
-        L["drawer"] = (x1 - nav - w, bottom, w, max(200 * s, top - bottom))
+        # a landscape strip tied to the bottom of the viewport, as wide as the visible view
+        h = 46 * s + TILE * s + 34 * s + 18 * s
+        L["drawer"] = (x0 + m, m, max(240 * s, (x1 - x0) - 2 * m), h)
     return L
 
 
@@ -319,9 +321,10 @@ def draw():
     _budget[0] = 4
     R = {}
     gpu.state.blend_set('ALPHA')
-    _draw_pill(L, R)
     if G["open"]:
         _draw_drawer(L, R, area)
+    else:
+        _draw_pill(L, R)
     d = G["drag"]
     if d and d.get("moving") and d.get("area") == area.as_pointer():
         _draw_ghost(d, region, s)
@@ -329,7 +332,11 @@ def draw():
     if msg and time.time() - t < 3:
         px, py, pw, ph = L["pill"]
         tw = _tw(msg, 12 * s) + 28 * s
-        fr = (px - tw - 8 * s, py + (ph - 28 * s) / 2, tw, 28 * s)
+        if G["open"]:
+            dx, dy, dw, dh = L["drawer"]
+            fr = (dx + dw - tw, dy + dh + 8 * s, tw, 28 * s)
+        else:
+            fr = (px - tw - 8 * s, py + (ph - 28 * s) / 2, tw, 28 * s)
         _rrect(fr, 14 * s, C_CARD, C_EDGE)
         _text(fr[0] + 14 * s, fr[1] + 9 * s, msg, 12 * s, C_TEXT)
     gpu.state.blend_set('NONE')
@@ -359,79 +366,84 @@ def _draw_drawer(L, R, area):
     R["drawer"] = L["drawer"]
     _rrect(L["drawer"], 16 * s, C_CARD, C_EDGE)
     pad = 14 * s
-    # header
-    ty = y + h - pad - 16 * s
-    _text(x + pad, ty, "Generations", 16 * s, C_TEXT)
-    close = (x + w - pad - 22 * s, ty - 4 * s, 22 * s, 22 * s)
-    _rrect(close, 11 * s, C_BTN if G["hover"] == "close" else None)
-    k = 5 * s
-    cx, cy = close[0] + close[2] / 2, close[1] + close[3] / 2
-    _line([(cx - k, cy - k), (cx + k, cy + k)], C_DIM, 1.5)
-    _line([(cx - k, cy + k), (cx + k, cy - k)], C_DIM, 1.5)
-    R["close"] = close
-    # filter chips
-    cy0 = ty - 38 * s
-    cx0 = x + pad
+    # header row: title, filter chips, hint, close
+    hy = y + h - 36 * s
+    gx, gy, k = x + pad, hy + 7 * s, 5 * s
+    for i in range(2):
+        for j in range(2):
+            _rrect((gx + i * (k + 2 * s), gy + j * (k + 2 * s), k, k), 1.5 * s, C_ACCENT)
+    _text(x + pad + 20 * s, hy + 8 * s, "Generations", 15 * s, C_TEXT)
+    its = items()
+    n = len([i for i in its if i["kind"] != "running"])
+    cx0 = x + pad + 20 * s + _tw("Generations", 15 * s) + 8 * s
+    _text(cx0, hy + 8 * s, str(n), 13 * s, C_FAINT)
+    cx0 += _tw(str(n), 13 * s) + 18 * s
     for key, label in FILTERS:
         cw = _tw(label, 12 * s) + 20 * s
-        r = (cx0, cy0, cw, 26 * s)
+        r = (cx0, hy + 1 * s, cw, 26 * s)
         on = G["filter"] == key
         _rrect(r, 13 * s, C_CHIP_ON if on else (C_BTN if G["hover"] == f"filter:{key}" else None),
                None if on else C_EDGE)
-        _text(cx0 + 10 * s, cy0 + 8 * s, label, 12 * s, C_TEXT if on else C_DIM)
+        _text(cx0 + 10 * s, hy + 9 * s, label, 12 * s, C_TEXT if on else C_DIM)
         R[f"filter:{key}"] = r
         cx0 += cw + 6 * s
-    # grid
+    close = (x + w - pad - 24 * s, hy + 2 * s, 24 * s, 24 * s)
+    _rrect(close, 12 * s, C_BTN if G["hover"] == "close" else None)
+    k = 5 * s
+    ccx, ccy = close[0] + close[2] / 2, close[1] + close[3] / 2
+    _line([(ccx - k, ccy - k), (ccx + k, ccy + k)], C_DIM, 1.5)
+    _line([(ccx - k, ccy + k), (ccx + k, ccy - k)], C_DIM, 1.5)
+    R["close"] = close
+    hv = G["hover"]
+    foot = "Drag onto the scene or an object. Double-click adds it. Scroll for more."
+    if hv and hv.startswith("tile:"):
+        hit_ = G["tiles"].get(area.as_pointer(), {}).get(hv[5:])
+        if hit_ and hit_[1]["kind"] != "running":
+            foot = f"{KIND_LABEL.get(hit_[1]['kind'], 'File')}: {hit_[1]['label']}"
+    room = close[0] - 16 * s - (cx0 + 10 * s)
+    if room > 80 * s:
+        ft = _fit(foot, 11.5 * s, room)
+        _text(close[0] - 16 * s - _tw(ft, 11.5 * s), hy + 9 * s, ft, 11.5 * s, C_FAINT)
+    # the row of tiles, scrolling sideways
     gx0, gx1 = x + pad, x + w - pad
-    g_top = cy0 - 12 * s
-    g_bot = y + 40 * s
+    g_bot, g_top = y + 14 * s, hy - 6 * s
     R["grid"] = (gx0, g_bot, gx1 - gx0, g_top - g_bot)
-    cols = 2
+    tw_ = TILE * s
     gap = 10 * s
-    tw_ = (gx1 - gx0 - gap * (cols - 1)) / cols
-    th_ = tw_ + 34 * s
-    its = items()
-    rows = math.ceil(len(its) / cols)
-    content = rows * (th_ + gap)
-    G["scroll"] = max(0.0, min(G["scroll"], max(0.0, content - (g_top - g_bot))))
-    tiles = {}
-    need = []
+    content = len(its) * (tw_ + gap) - gap
+    view = gx1 - gx0
+    G["scroll"] = max(0.0, min(G["scroll"], max(0.0, content - view)))
+    tiles, need = {}, []
     vx, vy = gpu.state.viewport_get()[:2]  # scissor is in window pixels
     gpu.state.scissor_test_set(True)
-    gpu.state.scissor_set(int(vx + gx0 - 2), int(vy + g_bot), int(gx1 - gx0 + 4), int(g_top - g_bot))
+    gpu.state.scissor_set(int(vx + gx0), int(vy + g_bot - 4 * s), int(view), int(g_top - g_bot + 8 * s))
     for i, it in enumerate(its):
-        col, row = i % cols, i // cols
-        tx = gx0 + col * (tw_ + gap)
-        ty_ = g_top - (row + 1) * th_ - row * gap + G["scroll"]
-        if ty_ + th_ < g_bot or ty_ > g_top:
+        tx = gx0 + i * (tw_ + gap) - G["scroll"]
+        if tx + tw_ < gx0 or tx > gx1:
             continue
-        r = (tx, ty_, tw_, th_)
+        r = (tx, g_bot, tw_, tw_ + 34 * s)
         tiles[it["id"]] = (r, it)
         _draw_tile(it, r, s, need)
     gpu.state.scissor_test_set(False)
+    # soft fades at the edges when there is more to scroll to
+    for side, more in (("l", G["scroll"] > 1), ("r", G["scroll"] < content - view - 1)):
+        if more:
+            for k2 in range(10):
+                a_ = 0.09 * (1 - k2 / 10)
+                xx = gx0 + k2 * 2 * s if side == "l" else gx1 - (k2 + 1) * 2 * s
+                _fill([(xx, g_bot), (xx + 2 * s, g_bot), (xx + 2 * s, g_top), (xx, g_top)], (0.075, 0.075, 0.078, a_ * 8))
     if need:
         thumbs.request(need)
     G["tiles"][area.as_pointer()] = tiles
-    # footer: hint, or what the hovered tile is
-    hv = G["hover"]
-    foot = "Drag onto the scene or an object. Double-click adds it."
-    if hv and hv.startswith("tile:"):
-        hit = tiles.get(hv[5:])
-        if hit and hit[1]["kind"] != "running":
-            it = hit[1]
-            foot = f"{KIND_LABEL.get(it['kind'], 'File')}: {it['label']}"
     if not its:
         msg = "Nothing here yet." if G["filter"] == "all" else "Nothing in this filter yet."
-        _text(gx0, g_top - 30 * s, msg, 13 * s, C_DIM)
-        _text(gx0, g_top - 52 * s, "Ask your AI app to generate something,", 12 * s, C_FAINT)
-        _text(gx0, g_top - 70 * s, "or use Generate in the ImagineArt sidebar.", 12 * s, C_FAINT)
-    _text(x + pad, y + 15 * s, _fit(foot, 11.5 * s, w - 2 * pad), 11.5 * s, C_FAINT)
-    if content > g_top - g_bot:  # scrollbar
-        frac = (g_top - g_bot) / content
-        bh = max(24 * s, (g_top - g_bot) * frac)
-        span = (g_top - g_bot) - bh
-        pos = G["scroll"] / max(1.0, content - (g_top - g_bot))
-        _rrect((x + w - 6 * s, g_top - bh - span * pos, 3 * s, bh), 1.5 * s, (1, 1, 1, 0.18))
+        _text(gx0 + 4 * s, g_bot + tw_ / 2 + 10 * s, msg, 13 * s, C_DIM)
+        _text(gx0 + 4 * s, g_bot + tw_ / 2 - 10 * s, "Ask your AI app to generate something, or use Generate in the ImagineArt sidebar.",
+              12 * s, C_FAINT)
+    if content > view:  # horizontal scrollbar
+        bw = max(30 * s, view * view / content)
+        pos = G["scroll"] / max(1.0, content - view)
+        _rrect((gx0 + (view - bw) * pos, y + 5 * s, bw, 3 * s), 1.5 * s, (1, 1, 1, 0.18))
 
 
 def _draw_tile(it, r, s, need):
@@ -692,10 +704,11 @@ class IAB_OT_gallery_scroll(bpy.types.Operator):
     delta: bpy.props.FloatProperty(default=0.0)
 
     def invoke(self, context, event):
-        if event.type == 'TRACKPADPAN':
-            G["scroll"] = max(0.0, G["scroll"] + (event.mouse_y - event.mouse_prev_y) * 1.5)
+        if event.type == 'TRACKPADPAN':  # sideways or up/down swipes both move the strip
+            dx, dy = event.mouse_x - event.mouse_prev_x, event.mouse_y - event.mouse_prev_y
+            G["scroll"] = max(0.0, G["scroll"] - (dx if abs(dx) >= abs(dy) else -dy) * 1.5)
         else:
-            G["scroll"] = max(0.0, G["scroll"] + self.delta * 60 * _scale())
+            G["scroll"] = max(0.0, G["scroll"] + self.delta * (TILE + 10) * _scale())
         redraw_all()
         return {'FINISHED'}
 
@@ -756,8 +769,8 @@ class IAB_GT_gallery_hit(bpy.types.Gizmo):
         d["mouse"] = (px, py)
         moved = math.hypot(px - self.start[0], py - self.start[1]) > 6 * _scale()
         if self.item is None:
-            if moved and self.action is None:  # dragging the grid background scrolls it
-                G["scroll"] = max(0.0, self.scroll0 + (py - self.start[1]))
+            if moved and self.action is None:  # dragging the strip background scrolls it sideways
+                G["scroll"] = max(0.0, self.scroll0 - (px - self.start[0]))
         else:
             d["moving"] = d["moving"] or moved
             if d["moving"]:

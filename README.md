@@ -1,7 +1,9 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.6.0 adds the **Generations gallery** (`docs/gallery_v0.6.0.png`):
-- **Opening it:** a "Generations" button at the bottom right of every 3D viewport opens a drawer with everything
+**Status 2026-12-16:** v0.6.1: the **Generations gallery** (`docs/gallery_v0.6.1.png`) is a landscape strip along the bottom of the
+viewport; scroll it sideways with the wheel, a trackpad swipe or by dragging its background. (0.6.0 had a
+side drawer.)
+- **Opening it:** a "Generations" button at the bottom right of every 3D viewport opens the strip with everything
   generated, whether by you or an agent. It shows thumbnails newest first, with running jobs on top, filter chips
   (Images, Video, 3D, Worlds), each item's kind, and who made it.
 - **Drag a tile onto an object:** an image or video becomes its texture, on the material slot under the cursor.
@@ -96,6 +98,8 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16: the gallery is a landscape strip tied to the bottom of the viewport that scrolls sideways. Owner:
+  "the library should be landscape tied to the bottom screne and u can scroll thru it". Supersedes the side drawer.
 - 2026-12-16: a generations gallery in the viewport with drag and drop. Owner: "there should be a panel or
   onscreen something with your generations in a beautiful ui ... u can just drag them to the scene if u want or
   drag it to the object".
