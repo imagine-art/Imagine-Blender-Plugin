@@ -1,0 +1,12 @@
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.DS_Store
+*.blend
+*.blend1
+config.json
+tools/scrub_words.txt
+*.mp4
+*.mov
+*.exr
