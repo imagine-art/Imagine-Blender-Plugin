@@ -43,6 +43,7 @@ TOOLS = [
       "prompt": {"type": "string"},
       "source": {"type": "string", "enum": ["none", "viewport", "camera"],
                  "description": "use a capture of the viewport or camera as the input image"},
+      "image_files": {"type": "array", "items": {"type": "string"}, "description": "absolute paths of input images"},
       "params": {"type": "object", "description": "extra provider fields, optional"}}, ["feature"], "generate"),
     ("save_version", "Save the file as the next free name_v### (never overwrites).", {}, [], "save_version"),
 ]
@@ -143,6 +144,8 @@ def _call_tool(name, args):
              "_origin": "chat"}
         if args.get("source") in ("viewport", "camera"):
             a["source"] = args["source"]
+        if args.get("image_files"):
+            a["image_files"] = args["image_files"]
         ok, res = _main(cmd, a, approval)
         if not ok:
             return json.dumps(res), None
@@ -222,14 +225,24 @@ def _worker(prompt):
         save()
 
 
-def send(prompt):
-    """Main thread (UI). Starts a turn; returns False if one is running."""
+ATTACH_NOTE = {
+    "viewport": "The user attached the 3D viewport as the reference: for image, video or 3D from it, call generate "
+                "with source=\"viewport\" (look with view=\"viewport\" to see it).",
+    "camera": "The user attached the scene camera view as the reference: use source=\"camera\" in generate "
+              "(look with view=\"camera\" to see it).",
+    "selection": "The user attached the selected mesh: tools features (retexture, remesh, rig) use the selection.",
+}
+
+
+def send(prompt, attach=None):
+    """Main thread (UI). Starts a turn; returns False if one is running. attach: viewport | camera | selection."""
     prompt = (prompt or "").strip()
     if not prompt or state["busy"]:
         return False
     state["busy"], state["stop"] = True, False
-    _say("user", prompt)
-    threading.Thread(target=_worker, args=(prompt,), daemon=True).start()
+    _say("user", prompt + (f"  [{attach}]" if attach else ""))
+    full = prompt + (f"\n\n[{ATTACH_NOTE[attach]}]" if attach in ATTACH_NOTE else "")
+    threading.Thread(target=_worker, args=(full,), daemon=True).start()
     return True
 
 

@@ -251,6 +251,34 @@ def _set_world_hdri(path):
     return [f"world:{w.name}", f"previous world kept: {old.name if old else None}"]
 
 
+def _world_bounds(objs):
+    from mathutils import Vector
+    pts = [o.matrix_world @ Vector(c) for o in objs if o.type in ('MESH', 'CURVE', 'FONT', 'SURFACE') for c in o.bound_box]
+    if not pts:
+        return None
+    return (Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts))),
+            Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts))))
+
+
+def place_beside_scene(names, gap=0.5):
+    """Move newly imported objects so they stand on the floor, in a row to the right of everything else."""
+    new = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
+    if not new:
+        return
+    bpy.context.view_layer.update()
+    others = [o for o in bpy.context.scene.objects if o not in new and o.visible_get()]
+    nb, ob = _world_bounds(new), _world_bounds(others)
+    if nb is None:
+        return
+    target_x = (ob[1].x + gap) if ob else 0.0
+    shift = (target_x - nb[0].x, -(nb[0].y + nb[1].y) / 2, -nb[0].z)
+    roots = [o for o in new if o.parent not in new]
+    for o in roots:
+        o.location.x += shift[0]
+        o.location.y += shift[1]
+        o.location.z += shift[2]
+
+
 def _import(job):
     feature = catalog.get(job["feature"])
     mode = feature.get("import", "file")
@@ -274,6 +302,11 @@ def _import(job):
             out += _set_world_hdri(f)
         else:
             out.append(f"file:{f}")
+    objs = [n for n in out if ":" not in n]
+    try:
+        place_beside_scene(objs)
+    except Exception:
+        pass  # placement is a nicety; never fail the import over it
     return out
 
 
@@ -294,6 +327,7 @@ def pump():
             except Exception as e:
                 job["status"] = "import failed"
                 job["error"] = f"{type(e).__name__}: {e}"
+        job["finished"] = time.time()
         cb = job.pop("_on_done", None)
         if cb:
             try:

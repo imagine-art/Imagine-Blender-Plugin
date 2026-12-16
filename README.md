@@ -1,6 +1,18 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.3.0 (Phase 2 on fal; see the MCP repo's `docs/PRODUCT_PLAN.md`).
+**Status 2026-12-16:** v0.4.0 (Phase 2 on fal; see the MCP repo's `docs/PRODUCT_PLAN.md`).
+- **Prompt box in the viewport** (new in 0.4.0, `promptbar.py`; sheet: `docs/prompt_box_v0.4.0.png`):
+  - Styled after ImagineArt's web prompt box: a dark pill with +, "Describe what you'd want to generate", mic and
+    send.
+  - Click it to open the card: tabs (Agent, Image, Video, 3D, Environment, Tools), model / aspect / duration chips,
+    the cost, and "What will you create today?" above it.
+  - Also: a status capsule for running jobs, the agent panel at the bottom right, and approval cards above the box.
+  - Driven with real simulated clicks and keys in Blender 5.2.2: open, type, switch tab, pick a model, send, Esc,
+    approve.
+  - The mic is a placeholder: it says voice is coming.
+- **No-key pilot:** all 22 features were run in a UI Blender with real fal example outputs. Every one downloaded,
+  imported and was placed beside the scene. Only the paid queue call was faked. The real fal and OpenRouter servers
+  reject a missing key with a clear message.
 - **Generate** (sidebar): 22 features in 5 tabs: Image, Video, 3D, Environment, Tools.
   - The input can be the viewport, the scene camera, an image file or the selected mesh.
   - Results land in the scene: image and video planes, GLB/FBX in their own collection, panoramas as the world.
@@ -82,6 +94,11 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`, the chat in `chat.json`.
 
 ## Decisions log
+- 2026-12-16: the prompt box follows the reference plugin's structure: a collapsed pill that opens into a card with
+  mode tabs and chips; a status capsule; a separate agent panel; while typing, only text keys are taken. Owner:
+  "look at how higgs does it and we'll be doing it similiar", with ImagineArt's web prompt box as the look. We draw
+  it with Blender's gpu + blf instead of bundling Skia, and use an invisible gizmo plus a modal that runs only while
+  the box is open, so autosave is never blocked.
 - 2026-12-16: generation on fal and chat on OpenRouter for now, both later through ImagineArt with credits
   (owner: "we'll use fal for now and reroute them thru imagineart later on", "route openrouter thru imagineart and
   use credits for it"). Both are base-URL + key settings, so the reroute needs no code change.

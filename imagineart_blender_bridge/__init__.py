@@ -11,7 +11,7 @@ import textwrap
 
 import bpy
 
-from . import agent, catalog, commands, jobs, link, safety
+from . import agent, catalog, commands, jobs, link, promptbar, safety
 from .providers import ProviderError
 
 link.PACKAGE = __package__
@@ -53,6 +53,9 @@ class IAB_Prefs(bpy.types.AddonPreferences):
     approval_timeout: bpy.props.IntProperty(name="Approval timeout (s)", default=90, min=10, max=900)
     port: bpy.props.IntProperty(name="Bridge port", default=9346, min=1024, max=65535)
     auto_connect: bpy.props.BoolProperty(name="Connect when Blender starts", default=False)
+    show_prompt_bar: bpy.props.BoolProperty(name="Prompt box in the viewport", default=True,
+                                            description="Show the ImagineArt prompt box at the bottom of 3D viewports",
+                                            update=lambda self, ctx: promptbar.redraw_all())
     # Providers. Until ImagineArt sign-in exists these are the user's own keys (stored in Blender's preferences file).
     fal_key: bpy.props.StringProperty(name="fal key", subtype='PASSWORD', default="",
                                       description="Your fal.ai API key (or set FAL_KEY). Later: ImagineArt sign-in")
@@ -67,7 +70,7 @@ class IAB_Prefs(bpy.types.AddonPreferences):
 
     def draw(self, context):
         col = self.layout.column()
-        for k in ("agent_enabled", "exec_policy", "spend_policy", "approval_timeout", "auto_connect", "port",
+        for k in ("show_prompt_bar", "agent_enabled", "exec_policy", "spend_policy", "approval_timeout", "auto_connect", "port",
                   "fal_key", "fal_base", "llm_key", "llm_base", "llm_model"):
             col.prop(self, k)
 
@@ -239,6 +242,10 @@ class IAB_PT_main(_Base, bpy.types.Panel):
         chat_key = agent.chat_settings()[0]
         if not fal_key or not chat_key:
             col.label(text="Add your keys in Settings below", icon='KEYINGSET')
+        row = col.row()
+        row.scale_y = 1.3
+        row.operator("iab.prompt_focus", text="Describe what you'd want to generate", icon='ADD')
+        col.prop(link.prefs(), "show_prompt_bar")
         running = [j for j in jobs.jobs.values() if j["status"] not in ("done", "failed", "import failed")]
         if running:
             col.label(text=f"{len(running)} generation(s) running", icon='SORTTIME')
@@ -267,7 +274,8 @@ class IAB_PT_approvals(_Base, bpy.types.Panel):
 
 
 class IAB_PT_agent(_Base, bpy.types.Panel):
-    bl_label = "Agent"
+    bl_label = "Conversation"
+    bl_options = {'DEFAULT_CLOSED'}
     bl_parent_id = "IAB_PT_main"
 
     def draw(self, context):
@@ -438,6 +446,7 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Scene.iab = bpy.props.PointerProperty(type=IAB_State)
+    promptbar.register()
     jobs.load_history()
     agent.load()
     _start_pump()
@@ -450,6 +459,7 @@ def unregister():
     for fn in (safety.pump, link._watch):
         if bpy.app.timers.is_registered(fn):
             bpy.app.timers.unregister(fn)
+    promptbar.unregister()
     del bpy.types.Scene.iab
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

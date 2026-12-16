@@ -16,6 +16,10 @@ import ssl
 import urllib.error
 import urllib.request
 
+for _ext, _mime in ((".glb", "model/gltf-binary"), (".gltf", "model/gltf+json"), (".fbx", "application/octet-stream"),
+                   (".obj", "model/obj"), (".webp", "image/webp")):
+    mimetypes.add_type(_mime, _ext)
+
 try:
     import certifi
     _CTX = ssl.create_default_context(cafile=certifi.where())
