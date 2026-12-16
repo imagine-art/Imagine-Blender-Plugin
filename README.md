@@ -1,22 +1,33 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.2.0 "ImagineArt for Blender" (Phase 1 of the product plan).
-- **Protocol 2:** scene summary, object detail, viewport and camera screenshots, model import, run Python, save
-  version.
+**Status 2026-12-16:** v0.3.0 (Phase 2 on fal; see the MCP repo's `docs/PRODUCT_PLAN.md`).
+- **Generate** (sidebar): 22 features in 5 tabs: Image, Video, 3D, Environment, Tools.
+  - The input can be the viewport, the scene camera, an image file or the selected mesh.
+  - Results land in the scene: image and video planes, GLB/FBX in their own collection, panoramas as the world.
+  - Runs on fal.ai with the user's key; the catalog is `catalog.json`, with fields checked against each endpoint's
+    public schema.
+- **Agent** (sidebar prompt box): chat with a model over any OpenAI-compatible endpoint (OpenRouter now, the
+  ImagineArt gateway billed in credits later).
+  - It can look at the viewport, read the scene, import, run Python and generate.
+  - It goes through the same safety rules as external agents.
+- **External agents (MCP):** protocol 2 plus `list_features`, `generate`, `job_status`.
 - **Safety:**
-  - Agent connections are off until the user allows them.
-  - Python needs approval in the sidebar (Run it / Deny); unanswered requests expire.
-  - An undo checkpoint is saved before every edit.
-  - An activity log shows what the agent did.
-- **Tested** live in the Blender 5.2.2 UI (`docs/sidebar_approval_v0.2.0.png`) and in background Blender from the
-  MCP repo's tests (11 passing).
-- **Not verified by automation:** the popup (Blender's screenshot doesn't capture popups) and Ctrl+Z after an agent
-  edit (undo can't be triggered from a script timer). Check both by hand.
+  - External agents are off until allowed.
+  - Python (Run Python policy) and paid generations from any agent (Agent generations policy) ask first by default.
+    Unanswered requests expire.
+  - Generations the user starts from the sidebar need no extra click.
+  - Undo checkpoints before edits; an activity log.
+- **Tested:**
+  - End to end with fake fal and chat servers in background Blender (MCP repo `test/generate.test.mjs`).
+  - All 22 catalog features build valid arguments.
+  - The UI was captured in Blender 5.2.2 (`docs/sidebar_v0.3.0.png`).
+- **Not yet run against the paid services:** no fal or OpenRouter key has been used yet; the CDN upload path in
+  particular is untested. The popup and Ctrl+Z still need a hand check.
 
 The Blender side of `imagineart-blender-mcp` (sibling repo). It connects **out** to the local bridge (127.0.0.1) and
 runs the agent's commands on Blender's main thread, with the user in control. Blender itself opens no port.
 
-![Approval in the sidebar](docs/sidebar_approval_v0.2.0.png)
+![Sidebar: approval, agent chat, Generate](docs/sidebar_v0.3.0.png)
 
 ## Install
 1. Build the zip: `./package.sh`. It writes `dist/imagineart_blender_bridge-<version>.zip` and needs Blender on
@@ -60,7 +71,23 @@ undo, activity), `__init__.py` (preferences, sidebar, operators).
 ## Licence
 GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
 
+## Providers (switchable)
+- Generation: `providers/fal.py`, the fal queue (submit, status, result, cancel; CDN upload with inline fallback).
+  The base URL is a setting, so it can point at the ImagineArt gateway later.
+- Chat: `providers/llm.py`, OpenAI-compatible `/chat/completions` with tools. Defaults: OpenRouter,
+  `anthropic/claude-sonnet-5.5`.
+- Keys: Settings panel (Blender preferences file) or env `FAL_KEY` / `IAB_FAL_KEY`, `OPENROUTER_API_KEY` /
+  `IAB_LLM_KEY`. Later: ImagineArt sign-in replaces both.
+- Results: `<blend folder>/imagineart/<group>/`, or the state folder for unsaved files. Never overwritten.
+  History is in `history.json`, the chat in `chat.json`.
+
 ## Decisions log
+- 2026-12-16: generation on fal and chat on OpenRouter for now, both later through ImagineArt with credits
+  (owner: "we'll use fal for now and reroute them thru imagineart later on", "route openrouter thru imagineart and
+  use credits for it"). Both are base-URL + key settings, so the reroute needs no code change.
+- 2026-12-16: paid generations by any agent are a gated kind ("spend") with their own ask / allow / never policy;
+  the user's own clicks are not gated.
+- 2026-12-16: plain standard-library HTTP, no vendored wheels (the fal research recommends this; Blender ships certifi).
 - 2026-12-16: Split from the MCP into its own repo. The protocol is shared, so change both repos together.
 - 2026-12-16: Dial out over TCP with JSON lines and a token hello. It honours Blender's Allow Online Access setting.
 - 2026-12-16 (0.2.0): Phase 1. Product name "ImagineArt for Blender", protocol 2, the user stays in control (connections off by default, Python approval, undo, activity log). The design comes from studying Higgsfield's plugin and its weak spots; none of its code is used.

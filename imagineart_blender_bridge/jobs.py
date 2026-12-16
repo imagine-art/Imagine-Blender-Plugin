@@ -1,0 +1,307 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Generation jobs: build the request from a catalog feature, run it on fal off the main thread, download the result,
+then bring it into the scene on the main thread. History is kept in <state>/history.json.
+
+Start a job only from the main thread (it may capture the viewport). Results never overwrite files.
+"""
+import json
+import os
+import queue
+import re
+import threading
+import time
+import uuid
+
+import bpy
+
+from . import catalog, link
+from .providers import ProviderError, data_uri, download
+from .providers.fal import DEFAULT_BASE as FAL_BASE, FalClient
+
+jobs = {}  # id -> job dict (newest last by insertion)
+_done = queue.Queue()  # job ids finished off-thread, waiting for import on the main thread
+_lock = threading.Lock()
+HISTORY_MAX = 200
+
+
+def fal_settings():
+    p = link.prefs()
+    key = (getattr(p, "fal_key", "") or os.environ.get("IAB_FAL_KEY") or os.environ.get("FAL_KEY") or "").strip()
+    base = (getattr(p, "fal_base", "") or os.environ.get("IAB_FAL_BASE") or FAL_BASE).strip()
+    return key, base
+
+
+def output_dir():
+    if bpy.data.filepath:
+        return os.path.join(os.path.dirname(bpy.data.filepath), "imagineart")
+    return os.path.join(link.state_dir(), "outputs")
+
+
+def _history_file():
+    return os.path.join(link.state_dir(), "history.json")
+
+
+def _save_history():
+    try:
+        os.makedirs(link.state_dir(), exist_ok=True)
+        keep = [{k: v for k, v in j.items() if not k.startswith("_")} for j in list(jobs.values())[-HISTORY_MAX:]]
+        tmp = _history_file() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(keep, f, indent=1, default=str)
+        os.replace(tmp, _history_file())
+    except OSError:
+        pass
+
+
+def load_history():
+    try:
+        with open(_history_file()) as f:
+            for j in json.load(f):
+                jobs.setdefault(j["id"], j)
+    except (OSError, ValueError, KeyError):
+        pass
+
+
+def _get(obj, path):
+    """'images[0].url' style lookup; returns None when missing."""
+    for part in re.findall(r"[^.\[\]]+|\[\d+\]", path):
+        if part.startswith("["):
+            i = int(part[1:-1])
+            obj = obj[i] if isinstance(obj, list) and len(obj) > i else None
+        else:
+            obj = obj.get(part) if isinstance(obj, dict) else None
+        if obj is None:
+            return None
+    return obj
+
+
+def capture(view):
+    """Main thread: viewport or camera to a PNG for use as an input image."""
+    from . import commands
+    d = os.path.join(link.state_dir(), "captures")
+    os.makedirs(d, exist_ok=True)
+    f = os.path.join(d, f"{view}_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}.png")
+    commands.screenshot({"file": f, "view": view, "percentage": 100})
+    return f
+
+
+def export_selection():
+    """Main thread: the selected objects as a GLB (the input for retexture, remesh, rig)."""
+    sel = [o for o in bpy.context.selected_objects if o.type == 'MESH']
+    if not sel:
+        raise ValueError("select the mesh to use first")
+    d = os.path.join(link.state_dir(), "captures")
+    os.makedirs(d, exist_ok=True)
+    f = os.path.join(d, f"selection_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}.glb")
+    bpy.ops.export_scene.gltf(filepath=f, use_selection=True, export_format='GLB', export_apply=True)
+    return f
+
+
+def build_args(feature, prompt="", images=(), params=None, mesh=None, to_url=None):
+    """to_url(path) turns a local file into something the provider accepts (upload URL or data: URI)."""
+    to_url = to_url or data_uri
+    inp = feature.get("inputs", {})
+    args = dict(feature.get("defaults", {}))
+    if prompt:
+        if not inp.get("prompt"):
+            raise ValueError(f"{feature['label']} takes no prompt")
+        tpl = feature.get("prompt_template")
+        args[inp["prompt"]] = tpl.format(prompt=prompt) if tpl else prompt
+    elif inp.get("prompt_required"):
+        raise ValueError(f"{feature['label']} needs a prompt")
+    if images:
+        field = inp.get("image") or inp.get("images")
+        if not field:
+            raise ValueError(f"{feature['label']} takes no image input")
+        images = list(images)[: inp.get("max_images", 10)]
+        uris = [to_url(p) for p in images]
+        args[field] = uris if inp.get("images") else uris[0]
+    elif inp.get("image_required"):
+        raise ValueError(f"{feature['label']} needs an input image")
+    if inp.get("mesh"):
+        if not mesh:
+            raise ValueError(f"{feature['label']} needs a mesh (select one)")
+        args[inp["mesh"]] = to_url(mesh)
+    knobs = feature.get("knobs", {})
+    for k, v in (params or {}).items():
+        if v in (None, ""):
+            continue
+        if k == knobs.get("duration") and feature.get("duration_is_string"):
+            v = str(v)
+        args[k] = v
+    return args
+
+
+def start(feature_id, prompt="", image_files=(), source=None, params=None, origin="user", on_done=None):
+    """Main thread. source: None | "viewport" | "camera" (captured now). Returns the job id."""
+    feature = catalog.get(feature_id)
+    key, base = fal_settings()
+    if not key:
+        raise ProviderError("no fal key: add it in ImagineArt > Settings")
+    # validate first (cheap, no capture or export yet)
+    probe = list(image_files) + (["<capture>"] if source in ("viewport", "camera") else [])
+    build_args(feature, prompt, probe, params, "<selection>", to_url=lambda p: p)
+    images = list(image_files)
+    if source in ("viewport", "camera"):
+        images.insert(0, capture(source))
+    mesh = export_selection() if feature.get("inputs", {}).get("mesh") else None
+    for f in images:
+        data_uri_check(f)
+    pending_args = (prompt, images, params, mesh)
+    jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    job = {"id": jid, "feature": feature_id, "label": feature["label"], "group": feature["group"],
+           "endpoint": feature["endpoint"], "prompt": prompt, "inputs": [os.path.basename(i) for i in images],
+           "status": "queued", "origin": origin, "created": time.time(), "files": [], "imported": [],
+           "outdir": output_dir(), "error": None, "_on_done": on_done, "_stop": False}
+    with _lock:
+        jobs[jid] = job
+    threading.Thread(target=_worker, args=(job, feature, pending_args, key, base), daemon=True).start()
+    _save_history()
+    return jid
+
+
+def cancel(jid):
+    j = jobs.get(jid)
+    if j and j["status"] in ("queued", "uploading", "IN_QUEUE", "IN_PROGRESS"):
+        j["_stop"] = True
+
+
+def data_uri_check(path):
+    if not os.path.isfile(path):
+        raise FileNotFoundError(path)
+
+
+def _worker(job, feature, pending_args, key, base):
+    try:
+        client = FalClient(key, base)
+        job["status"] = "uploading"
+        prompt, images, params, mesh = pending_args
+        args = build_args(feature, prompt, images, params, mesh, to_url=client.upload)
+
+        def on_status(s, st):
+            job["status"] = s
+            pos = st.get("queue_position")
+            job["queue_position"] = pos
+        sub, out = client.run(feature["endpoint"], args, on_status=on_status, timeout=feature.get("timeout", 900),
+                              should_stop=lambda: job["_stop"])
+        job["request_id"] = sub.get("request_id")
+        urls = []
+        for path in [feature["output"]["path"], *feature["output"].get("extra", [])]:
+            v = _get(out, path)
+            if isinstance(v, str):
+                urls.append(v)
+            elif isinstance(v, list):
+                urls += [x if isinstance(x, str) else (x or {}).get("url") for x in v]
+        urls = [u for u in urls if u]
+        if not urls:
+            raise ProviderError(f"no output at {feature['output']['path']} in {str(out)[:300]}")
+        job["status"] = "downloading"
+        ext_default = feature["output"].get("ext", "")
+        for n, u in enumerate(urls):
+            ext = os.path.splitext(u.split("?")[0])[1] or ext_default
+            if len(ext) > 6:
+                ext = ext_default
+            name = f"{feature['id'].replace('.', '_')}_{job['id']}_{n}{ext}"
+            job["files"].append(download(u, os.path.join(job["outdir"], feature["group"], name)))
+        job["status"] = "downloaded"
+        if out.get("seed") is not None:
+            job["seed"] = out.get("seed")
+    except Exception as e:
+        job["status"] = "failed"
+        job["error"] = f"{type(e).__name__}: {e}"
+    _done.put(job["id"])
+
+
+# ---------------- main thread: bring results into the scene ----------------
+def _collection(name):
+    c = bpy.data.collections.get(name)
+    if c is None:
+        c = bpy.data.collections.new(name)
+        bpy.context.scene.collection.children.link(c)
+    return c
+
+
+def _import_plane(path, coll_name):
+    before = set(bpy.data.objects)
+    op = getattr(bpy.ops.image, "import_as_mesh_planes", None)
+    if op is None:
+        raise RuntimeError("this Blender has no image-as-plane importer (needs 4.2 or newer)")
+    op(files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path) + os.sep)
+    new = [o for o in bpy.data.objects if o not in before]
+    coll = _collection(coll_name)
+    for o in new:
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+        coll.objects.link(o)
+    return [o.name for o in new]
+
+
+def _set_world_hdri(path):
+    img = bpy.data.images.load(path, check_existing=True)
+    w = bpy.data.worlds.new(f"ImagineArt {os.path.splitext(os.path.basename(path))[0]}")
+    w.use_nodes = True
+    nt = w.node_tree
+    bg = next(n for n in nt.nodes if n.type == 'BACKGROUND')
+    env = nt.nodes.new("ShaderNodeTexEnvironment")
+    env.image = img
+    env.location = (-300, 300)
+    nt.links.new(env.outputs["Color"], bg.inputs["Color"])
+    old = bpy.context.scene.world
+    bpy.context.scene.world = w
+    return [f"world:{w.name}", f"previous world kept: {old.name if old else None}"]
+
+
+def _import(job):
+    feature = catalog.get(job["feature"])
+    mode = feature.get("import", "file")
+    out = []
+    try:
+        bpy.ed.undo_push(message=f"Before ImagineArt {job['label']}")
+    except Exception:
+        pass
+    for f in job["files"]:
+        if mode == "model":
+            from . import commands
+            r = commands.import_asset({"file": f, "collection": f"ImagineArt {job['label']} {job['id'][-6:]}"})
+            out += r["objects"]
+        elif mode in ("image_plane", "video_plane"):
+            if bpy.app.background:
+                bpy.data.images.load(f, check_existing=True)
+                out.append(f"image:{os.path.basename(f)}")
+            else:
+                out += _import_plane(f, "ImagineArt images" if mode == "image_plane" else "ImagineArt videos")
+        elif mode == "hdri":
+            out += _set_world_hdri(f)
+        else:
+            out.append(f"file:{f}")
+    return out
+
+
+def pump():
+    """Main-thread timer work: import finished jobs, run callbacks."""
+    while True:
+        try:
+            jid = _done.get_nowait()
+        except queue.Empty:
+            break
+        job = jobs.get(jid)
+        if not job:
+            continue
+        if job["status"] == "downloaded":
+            try:
+                job["imported"] = _import(job)
+                job["status"] = "done"
+            except Exception as e:
+                job["status"] = "import failed"
+                job["error"] = f"{type(e).__name__}: {e}"
+        cb = job.pop("_on_done", None)
+        if cb:
+            try:
+                cb(job)
+            except Exception:
+                pass
+        _save_history()
+
+
+def public(job):
+    return {k: v for k, v in job.items() if not k.startswith("_")}

@@ -269,7 +269,42 @@ def run_python(args):
     return {"result": result, "stdout": out.getvalue()[-20000:], "stderr": err.getvalue()[-20000:]}
 
 
+# ---------------- generation ----------------
+def list_features(args):
+    """args: {group?}"""
+    from . import catalog
+    fs = catalog.in_group(args["group"]) if args.get("group") else catalog.features()
+    return {"features": [catalog.brief(f) for f in fs]}
+
+
+def generate(args):
+    """args: {feature, prompt?, source?: "viewport"|"camera", image_files?: [abs paths], params?: {field: value}}
+    Starts the job and returns at once; poll job_status. Results land in the scene when done."""
+    from . import jobs
+    files = args.get("image_files") or []
+    for f in files:
+        if not os.path.isabs(f) or not os.path.isfile(f):
+            raise FileNotFoundError(f"not an existing absolute path: {f}")
+    jid = jobs.start(args["feature"], args.get("prompt", ""), files, args.get("source"), args.get("params"),
+                     origin=args.get("_origin", "agent"))
+    return {"job": jid, "status": jobs.jobs[jid]["status"]}
+
+
+def job_status(args):
+    """args: {job?} (omit for the 10 latest)"""
+    from . import jobs
+    if args.get("job"):
+        j = jobs.jobs.get(args["job"])
+        if not j:
+            raise KeyError(f"no job {args['job']}")
+        return jobs.public(j)
+    return {"jobs": [jobs.public(j) for j in list(jobs.jobs.values())[-10:]]}
+
+
 COMMANDS = {
+    "list_features": (list_features, "read"),
+    "generate": (generate, "spend"),
+    "job_status": (job_status, "read"),
     "info": (info, "read"),
     "scene_summary": (scene_summary, "read"),
     "object_detail": (object_detail, "read"),

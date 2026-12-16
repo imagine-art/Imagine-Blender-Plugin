@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The feature catalog: which provider endpoint does what, how to fill its inputs and where its output is.
+Data lives in catalog.json so models can be swapped (or rerouted to ImagineArt) without code changes.
+IAB_CATALOG may point at another catalog file (tests use a fake one).
+
+Feature fields:
+  id, group (image | video | model3d | environment | tools), label, endpoint, description,
+  inputs: {prompt: field, prompt_required, image: field | images: field (list), image_required, max_images},
+  knobs: {aspect|seed|duration|negative|resolution: provider field}, aspect_values: [...], duration_values: [...],
+  defaults: {field: value}, output: {path, extra: [paths], ext}, import: image_plane | video_plane | model | hdri | file,
+  price: human text (est.), timeout: s, license: note
+"""
+import json
+import os
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+GROUPS = [("image", "Image"), ("video", "Video"), ("model3d", "3D"), ("environment", "Environment"), ("tools", "Tools")]
+_cache = {"file": None, "mtime": None, "features": []}
+
+
+def _file():
+    return os.environ.get("IAB_CATALOG") or os.path.join(_HERE, "catalog.json")
+
+
+def features():
+    f = _file()
+    m = os.path.getmtime(f)
+    if _cache["file"] != f or _cache["mtime"] != m:
+        with open(f) as fh:
+            data = json.load(fh)
+        _cache.update(file=f, mtime=m, features=data["features"])
+    return _cache["features"]
+
+
+def get(fid):
+    for f in features():
+        if f["id"] == fid:
+            return f
+    raise KeyError(f"unknown feature {fid!r}")
+
+
+def in_group(group):
+    return [f for f in features() if f["group"] == group]
+
+
+def brief(f):
+    """What an agent needs to pick a feature."""
+    inp = f.get("inputs", {})
+    return {"id": f["id"], "group": f["group"], "label": f["label"], "description": f.get("description", ""),
+            "prompt": bool(inp.get("prompt")), "image_input": "required" if inp.get("image_required") else
+            ("optional" if (inp.get("image") or inp.get("images")) else "none"),
+            "mesh_input": "selected mesh" if inp.get("mesh") else "none",
+            "knobs": sorted(f.get("knobs", {})), "result": f.get("import"), "price": f.get("price", ""),
+            **({"license": f["license"]} if f.get("license") else {})}
