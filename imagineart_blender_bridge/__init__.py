@@ -1,282 +1,67 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""ImagineArt Blender Bridge: dials out to the imagineart-blender bridge on 127.0.0.1 (Blender opens no port).
+"""ImagineArt for Blender: connects Blender to AI agents (through the imagineart-blender MCP) with the user in control.
 
-Protocol (docs/ARCHITECTURE.md): TCP, newline-delimited JSON. First line is a hello with the token from
-<state>/token. Commands arrive on a socket thread, are queued, and run on Blender's main thread through
-bpy.app.timers (bpy is not thread safe). Replies go back on the same socket.
+Modules: link.py (the outbound connection), commands.py (what an agent can do), safety.py (approvals, undo
+checkpoints, activity log), this file (preferences, sidebar, operators).
 """
-import contextlib
-import io
-import json
-import os
-import queue
-import re
-import socket
-import sys
-import threading
-import traceback
-
 import bpy
 
-PROTOCOL = 1
-_q = queue.Queue()
-_state = {"sock": None, "thread": None, "status": "disconnected", "error": "", "stop": False, "want": False}
-_lock = threading.Lock()
+from . import commands, link, safety
+
+link.PACKAGE = __package__
 
 
-def _state_dir():
-    if os.environ.get("IAB_STATE_DIR"):
-        return os.environ["IAB_STATE_DIR"]
-    if sys.platform == "darwin":
-        return os.path.expanduser("~/Library/Application Support/ImagineArtBlender")
-    if os.name == "nt":
-        return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ImagineArtBlender")
-    return os.path.expanduser("~/.local/share/ImagineArtBlender")
-
-
-def _prefs():
-    return bpy.context.preferences.addons[__package__].preferences
-
-
-def _send(obj):
-    with _lock:
-        s = _state["sock"]
-        if s:
-            try:
-                s.sendall((json.dumps(obj, default=str) + "\n").encode())
-            except OSError:
-                pass
-
-
-# ---------------- commands (main thread) ----------------
-def cmd_info(args):
-    C, sc = bpy.context, bpy.context.scene
-    us = sc.unit_settings
-    return {
-        "file": bpy.data.filepath, "dirty": bpy.data.is_dirty, "version": bpy.app.version_string,
-        "scene": sc.name, "frame": sc.frame_current, "frames": [sc.frame_start, sc.frame_end],
-        "fps": sc.render.fps / sc.render.fps_base, "engine": sc.render.engine,
-        "camera": sc.camera.name if sc.camera else None,
-        "active": C.view_layer.objects.active.name if C.view_layer.objects.active else None,
-        "selected": [o.name for o in C.view_layer.objects if o.select_get()][:100],
-        "counts": {"objects": len(bpy.data.objects), "materials": len(bpy.data.materials),
-                   "collections": len(bpy.data.collections)},
-        "units": {"system": us.system, "length": us.length_unit, "scale_length": us.scale_length},
-    }
-
-
-def cmd_exec(args):
-    import ast
-    code = args.get("code", "")
-    ns = {"bpy": bpy, "C": bpy.context, "D": bpy.data, "__name__": "__iab__"}
-    tree = ast.parse(code, "<iab>", "exec")
-    last = None
-    if tree.body and isinstance(tree.body[-1], ast.Expr):
-        last = ast.Expression(tree.body.pop().value)
-    out, err = io.StringIO(), io.StringIO()
-    result = None
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        exec(compile(tree, "<iab>", "exec"), ns)
-        if last is not None:
-            result = eval(compile(last, "<iab>", "eval"), ns)
-    try:
-        json.dumps(result)
-    except (TypeError, ValueError):
-        result = repr(result)
-    return {"result": result, "stdout": out.getvalue()[-20000:], "stderr": err.getvalue()[-20000:]}
-
-
-def _view3d():
-    for win in bpy.context.window_manager.windows:
-        for area in win.screen.areas:
-            if area.type == 'VIEW_3D':
-                region = next((r for r in area.regions if r.type == 'WINDOW'), None)
-                if region:
-                    return win, area, region
-    return None
-
-
-def cmd_screenshot(args):
-    file = args["file"]
-    if os.path.exists(file):
-        raise FileExistsError(f"{file} exists")
-    v = _view3d()
-    if not v:
-        raise RuntimeError("no 3D viewport open")
-    win, area, region = v
-    sc = bpy.context.scene
-    pct, fmt = sc.render.resolution_percentage, sc.render.image_settings.file_format
-    try:
-        sc.render.resolution_percentage = int(args.get("percentage", 50))
-        sc.render.image_settings.file_format = 'PNG'
-        with bpy.context.temp_override(window=win, area=area, region=region):
-            bpy.ops.render.opengl(view_context=True)
-        img = bpy.data.images.get("Render Result")
-        img.save_render(file)
-    finally:
-        sc.render.resolution_percentage, sc.render.image_settings.file_format = pct, fmt
-    return {"file": file}
-
-
-_VER = re.compile(r"^(.*)_v(\d{3})\.blend$")
-
-
-def cmd_save_version(args):
-    fp = bpy.data.filepath
-    if not fp:
-        raise RuntimeError("file was never saved: save it once as <name>_v001.blend")
-    d, name = os.path.split(fp)
-    m = _VER.match(name)
-    base = m.group(1) if m else name[:-6]
-    top = 0
-    for sub in (d, os.path.join(d, "_archive"), os.path.join(d, "_archive", "previous-versions")):
-        try:
-            names = os.listdir(sub)
-        except OSError:
-            continue
-        for n in names:
-            mm = re.match(re.escape(base) + r"_v(\d{3})\.", n)
-            if mm:
-                top = max(top, int(mm.group(1)))
-    new = os.path.join(d, f"{base}_v{top + 1:03d}.blend")
-    if os.path.exists(new):
-        raise FileExistsError(new)
-    bpy.ops.wm.save_as_mainfile(filepath=new, relative_remap=True)
-    return {"file": new, "previous": fp}
-
-
-COMMANDS = {"info": cmd_info, "exec": cmd_exec, "screenshot": cmd_screenshot, "save_version": cmd_save_version}
-
-
-def _pump():
-    """Timer on the main thread: run queued commands."""
-    try:
-        while True:
-            m = _q.get_nowait()
-            fn = COMMANDS.get(m.get("cmd"))
-            try:
-                if not fn:
-                    raise KeyError(f"unknown cmd {m.get('cmd')}")
-                _send({"id": m["id"], "ok": True, "result": fn(m.get("args") or {})})
-            except Exception as e:
-                _send({"id": m["id"], "ok": False, "error": f"{type(e).__name__}: {e}",
-                       "traceback": traceback.format_exc()})
-    except queue.Empty:
-        pass
-    return 0.05 if _state.get("want", True) else None
-
-
-# ---------------- socket thread ----------------
-def _reader(port, token, info):
-    try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=5)
-        s.settimeout(None)
-        with _lock:
-            _state["sock"] = s
-        _send({"type": "hello", "token": token, "blender": info})
-        _state["status"], _state["error"] = "connected", ""
-        buf = b""
-        while not _state["stop"]:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                if not line.strip():
-                    continue
-                m = json.loads(line)
-                if m.get("type") == "ping":
-                    _send({"type": "pong"})
-                elif "cmd" in m:
-                    _q.put(m)
-    except Exception as e:
-        _state["error"] = str(e)
-    finally:
-        with _lock:
-            if _state["sock"]:
-                try:
-                    _state["sock"].close()
-                except OSError:
-                    pass
-            _state["sock"] = None
-        _state["status"] = "disconnected"
-
-
-RETRY_S = 3.0
+def _start_pump():
+    if not bpy.app.timers.is_registered(safety.pump):
+        bpy.app.timers.register(safety.pump, first_interval=0.05, persistent=True)
 
 
 def connect():
-    """User intent: stay connected. Retries every RETRY_S while wanted (bridge restarts, late bridge start)."""
-    _state["want"] = True
-    msg = _start()
-    if not bpy.app.timers.is_registered(_watch):
-        bpy.app.timers.register(_watch, first_interval=RETRY_S, persistent=True)
+    msg = link.connect()
+    _start_pump()
     return msg
 
 
-def _watch():
-    """Main-thread timer: reconnect when the link dropped and the user has not pressed Disconnect."""
-    if not _state.get("want"):
-        return None
-    t = _state.get("thread")
-    if _state["sock"] is None and not (t and t.is_alive()):
-        _state["status"] = "reconnecting"
-        _start()
-    return RETRY_S
+def _agent_toggled(self, context):
+    if not self.agent_enabled:
+        link.disconnect()
+        for rid in list(safety.pending):
+            safety.decide(False, rid)
 
 
-def _start():
-    if _state["sock"]:
-        return "already connected"
-    if not getattr(bpy.app, "online_access", True):
-        _state["error"] = "Allow Online Access is off (Preferences > System > Network). The bridge is 127.0.0.1 only."
-        return _state["error"]
-    tok_file = os.path.join(_state_dir(), "token")
-    if not os.path.exists(tok_file):
-        _state["error"] = f"no token at {tok_file}: start the bridge first (blender_status or blender_bridge_start)"
-        return _state["error"]
-    with open(tok_file) as f:
-        token = f.read().strip()
-    info = {"version": bpy.app.version_string, "file": bpy.data.filepath, "pid": os.getpid(), "protocol": PROTOCOL}
-    _state["stop"] = False
-    t = threading.Thread(target=_reader, args=(_prefs().port, token, info), daemon=True)
-    _state["thread"] = t
-    t.start()
-    if not bpy.app.timers.is_registered(_pump):
-        bpy.app.timers.register(_pump, first_interval=0.05, persistent=True)
-    return "connecting"
-
-
-def disconnect():
-    _state["want"] = False
-    _state["stop"] = True
-    with _lock:
-        if _state["sock"]:
-            try:
-                _state["sock"].shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
-
-# ---------------- UI ----------------
+# ---------------- preferences ----------------
 class IAB_Prefs(bpy.types.AddonPreferences):
     bl_idname = __package__
-    port: bpy.props.IntProperty(name="Bridge port", default=int(os.environ.get("IAB_BLENDER_PORT", 9346)), min=1024, max=65535)
+    agent_enabled: bpy.props.BoolProperty(
+        name="Allow agent connections", default=False, update=_agent_toggled,
+        description="Let AI agents (Claude, Codex... through the imagineart-blender MCP) connect to this Blender")
+    exec_policy: bpy.props.EnumProperty(
+        name="Run Python", default="ask",
+        items=[("ask", "Ask me each time", "Show the code and wait for Run it / Deny"),
+               ("allow", "Always allow", "Agents may run any Python without asking"),
+               ("deny", "Never", "Agents can read the scene, screenshot and import, but never run Python")])
+    approval_timeout: bpy.props.IntProperty(name="Approval timeout (s)", default=90, min=10, max=900)
+    port: bpy.props.IntProperty(name="Bridge port", default=9346, min=1024, max=65535)
     auto_connect: bpy.props.BoolProperty(name="Connect when Blender starts", default=False)
 
     def draw(self, context):
-        self.layout.prop(self, "port")
-        self.layout.prop(self, "auto_connect")
+        col = self.layout.column()
+        col.prop(self, "agent_enabled")
+        col.prop(self, "exec_policy")
+        col.prop(self, "approval_timeout")
+        col.prop(self, "auto_connect")
+        col.prop(self, "port")
 
 
+# ---------------- operators ----------------
 class IAB_OT_connect(bpy.types.Operator):
     bl_idname = "iab.connect"
     bl_label = "Connect"
-    bl_description = "Connect to the local imagineart-blender bridge"
+    bl_description = "Connect to the local imagineart-blender bridge and stay connected"
 
     def execute(self, context):
-        self.report({'INFO'}, f"ImagineArt Bridge: {connect()}")
+        msg = connect()
+        self.report({'INFO'} if msg in ("connecting", "already connected") else {'WARNING'}, f"ImagineArt: {msg}")
         return {'FINISHED'}
 
 
@@ -285,30 +70,110 @@ class IAB_OT_disconnect(bpy.types.Operator):
     bl_label = "Disconnect"
 
     def execute(self, context):
-        disconnect()
+        link.disconnect()
         return {'FINISHED'}
 
 
-class IAB_PT_panel(bpy.types.Panel):
-    bl_label = "ImagineArt Bridge"
+class IAB_OT_approve(bpy.types.Operator):
+    bl_idname = "iab.approve"
+    bl_label = "Run it"
+    bl_description = "Run the agent's Python (an undo step is saved first)"
+
+    def execute(self, context):
+        safety.decide(True)
+        return {'FINISHED'}
+
+
+class IAB_OT_deny(bpy.types.Operator):
+    bl_idname = "iab.deny"
+    bl_label = "Deny"
+
+    def execute(self, context):
+        safety.decide(False)
+        return {'FINISHED'}
+
+
+# ---------------- sidebar ----------------
+class _Base:
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "ImagineArt"
 
+
+class IAB_PT_main(_Base, bpy.types.Panel):
+    bl_label = "ImagineArt"
+
+    def draw(self, context):
+        p = link.prefs()
+        st = link.state
+        col = self.layout.column()
+        col.prop(p, "agent_enabled")
+        icon = {'connected': 'LINKED', 'reconnecting': 'FILE_REFRESH'}.get(st["status"], 'UNLINKED')
+        col.label(text=f"Agent link: {st['status']}", icon=icon)
+        if st["error"] and st["status"] != "connected":
+            col.label(text=st["error"][:90], icon='INFO')
+        row = col.row()
+        row.enabled = bool(p.agent_enabled)
+        row.operator("iab.disconnect" if (st["sock"] or st["want"]) else "iab.connect")
+
+
+class IAB_PT_approvals(_Base, bpy.types.Panel):
+    bl_label = "Waiting for you"
+    bl_parent_id = "IAB_PT_main"
+
+    @classmethod
+    def poll(cls, context):
+        return bool(safety.pending)
+
+    def draw(self, context):
+        p = next(iter(safety.pending.values()))
+        col = self.layout.column()
+        col.label(text=f"Run Python? ({len(safety.pending)} waiting)", icon='QUESTION')
+        box = col.box()
+        lines = p["code"].strip().splitlines()
+        for line in lines[:25]:
+            box.label(text=line[:80])
+        if len(lines) > 25:
+            box.label(text=f"... {len(lines) - 25} more lines")
+        row = col.row()
+        row.operator("iab.approve", icon='CHECKMARK')
+        row.operator("iab.deny", icon='CANCEL')
+
+
+class IAB_PT_safety(_Base, bpy.types.Panel):
+    bl_label = "Safety"
+    bl_parent_id = "IAB_PT_main"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        p = link.prefs()
+        col = self.layout.column()
+        col.prop(p, "exec_policy")
+        col.prop(p, "approval_timeout")
+        col.label(text="Agent edits are undoable (Ctrl+Z).", icon='LOOP_BACK')
+
+
+class IAB_PT_activity(_Base, bpy.types.Panel):
+    bl_label = "Activity"
+    bl_parent_id = "IAB_PT_main"
+    bl_options = {'DEFAULT_CLOSED'}
+
     def draw(self, context):
         col = self.layout.column()
-        col.label(text=f"Status: {_state['status']}")
-        if _state["error"]:
-            col.label(text=_state["error"][:80], icon='ERROR')
-        col.operator("iab.disconnect" if (_state["sock"] or _state.get("want")) else "iab.connect")
+        if not safety.activity:
+            col.label(text="No agent activity yet")
+        for a in list(safety.activity)[-12:][::-1]:
+            col.label(text=f"{a['t']}  {a['cmd']}  {a['note']}"[:80], icon='CHECKMARK' if a["ok"] else 'ERROR')
 
 
-CLASSES = (IAB_Prefs, IAB_OT_connect, IAB_OT_disconnect, IAB_PT_panel)
+CLASSES = (IAB_Prefs, IAB_OT_connect, IAB_OT_disconnect, IAB_OT_approve, IAB_OT_deny,
+           IAB_PT_main, IAB_PT_approvals, IAB_PT_safety, IAB_PT_activity)
 
 
 def _auto():
     try:
-        if _prefs().auto_connect:
+        p = link.prefs()
+        if p.auto_connect and p.agent_enabled:
             connect()
     except Exception:
         pass
@@ -322,8 +187,9 @@ def register():
 
 
 def unregister():
-    disconnect()
-    if bpy.app.timers.is_registered(_pump):
-        bpy.app.timers.unregister(_pump)
+    link.disconnect()
+    for fn in (safety.pump, link._watch):
+        if bpy.app.timers.is_registered(fn):
+            bpy.app.timers.unregister(fn)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

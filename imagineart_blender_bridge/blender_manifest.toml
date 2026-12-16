@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "imagineart_blender_bridge"
-version = "0.1.1"
-name = "ImagineArt Blender Bridge"
-tagline = "Lets the imagineart-blender MCP drive Blender locally"
+version = "0.2.0"
+name = "ImagineArt for Blender"
+tagline = "Connect Blender to AI agents, with you in control"
 maintainer = "ImagineArt Blender Bridge Contributors"
 type = "add-on"
 
