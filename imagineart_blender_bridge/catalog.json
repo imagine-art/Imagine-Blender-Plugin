@@ -3,10 +3,118 @@
  "checked": "2026-12-16: fields from each endpoint's public OpenAPI schema; prices from fal model pages (est., they change)",
  "features": [
   {
+   "id": "ia.image",
+   "group": "image",
+   "provider": "imagineart",
+   "tool": "generate_image",
+   "endpoint": "imagineart/generate_image",
+   "label": "Image (ImagineArt)",
+   "description": "ImagineArt's default image model on the picked organization's credits. With input images it edits or restyles them (up to 4 references).",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true,
+    "images": "image_url",
+    "max_images": 4
+   },
+   "knobs": {
+    "aspect": "aspect_ratio"
+   },
+   "aspect_values": [
+    "1:1",
+    "16:9",
+    "9:16",
+    "4:3",
+    "3:4",
+    "3:2",
+    "2:3",
+    "21:9"
+   ],
+   "output": {
+    "ext": ".png"
+   },
+   "import": "image_plane",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
+   "id": "ia.video",
+   "group": "video",
+   "provider": "imagineart",
+   "tool": "generate_video",
+   "endpoint": "imagineart/generate_video",
+   "label": "Video (ImagineArt)",
+   "description": "ImagineArt's default video model on the picked organization's credits. One input image animates that still.",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true,
+    "images": "image_url",
+    "max_images": 1
+   },
+   "knobs": {
+    "aspect": "aspect_ratio",
+    "duration": "duration"
+   },
+   "duration_is_string": true,
+   "aspect_values": [
+    "16:9",
+    "9:16",
+    "1:1"
+   ],
+   "defaults": {
+    "model": null,
+    "aspect_ratio": null,
+    "duration": null
+   },
+   "output": {
+    "ext": ".mp4"
+   },
+   "import": "video_plane",
+   "price": "ImagineArt credits",
+   "timeout": 1800
+  },
+  {
+   "id": "ia.enhance",
+   "group": "tools",
+   "provider": "imagineart",
+   "tool": "enhance_image",
+   "endpoint": "imagineart/enhance_image",
+   "label": "Enhance image (ImagineArt)",
+   "description": "Upscale and sharpen an image on ImagineArt credits.",
+   "inputs": {
+    "image": "image_url",
+    "image_required": true
+   },
+   "output": {
+    "ext": ".png"
+   },
+   "import": "image_plane",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
+   "id": "ia.remove_bg",
+   "group": "tools",
+   "provider": "imagineart",
+   "tool": "remove_background",
+   "endpoint": "imagineart/remove_background",
+   "label": "Remove background (ImagineArt)",
+   "description": "Cut the background out of an image on ImagineArt credits.",
+   "inputs": {
+    "image": "image_url",
+    "image_required": true
+   },
+   "output": {
+    "ext": ".png"
+   },
+   "import": "image_plane",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
    "id": "image.seedream5",
    "group": "image",
    "label": "Seedream 5 Pro",
-   "description": "Text to image. Strong all-rounder for concept frames and textures.",
+   "description": "Text to image. Strong all-rounder for concept frames and textures. On fal (developer fallback).",
    "endpoint": "bytedance/seedream/v5/pro/text-to-image",
    "inputs": {
     "prompt": "prompt",
@@ -37,7 +145,7 @@
    "id": "image.gpt_image_2",
    "group": "image",
    "label": "GPT Image 2",
-   "description": "Text to image with good text rendering and transparent backgrounds.",
+   "description": "Text to image with good text rendering and transparent backgrounds. On fal (developer fallback).",
    "endpoint": "openai/gpt-image-2",
    "inputs": {
     "prompt": "prompt",
@@ -68,7 +176,7 @@
    "id": "image.nano_banana_2",
    "group": "image",
    "label": "Nano Banana 2",
-   "description": "Fast text to image.",
+   "description": "Fast text to image. On fal (developer fallback).",
    "endpoint": "fal-ai/nano-banana-2",
    "inputs": {
     "prompt": "prompt",
@@ -101,7 +209,7 @@
    "id": "image.edit_seedream5",
    "group": "image",
    "label": "Edit / reference (Seedream 5 Pro)",
-   "description": "Change an image, or use the viewport or camera as the reference for a finished frame.",
+   "description": "Change an image, or use the viewport or camera as the reference for a finished frame. On fal (developer fallback).",
    "endpoint": "bytedance/seedream/v5/pro/edit",
    "inputs": {
     "prompt": "prompt",
@@ -132,7 +240,7 @@
    "id": "image.restyle_klein",
    "group": "image",
    "label": "Restyle viewport (FLUX.2 Klein, fast)",
-   "description": "Fast, cheap restyle of a viewport or camera capture. Keeps the layout.",
+   "description": "Fast, cheap restyle of a viewport or camera capture. Keeps the layout. On fal (developer fallback).",
    "endpoint": "fal-ai/flux-2/klein/9b/edit",
    "inputs": {
     "prompt": "prompt",
@@ -157,7 +265,7 @@
    "id": "video.seedance_t2v",
    "group": "video",
    "label": "Seedance 2.5 (text)",
-   "description": "Text to video, with audio by default.",
+   "description": "Text to video, with audio by default. On fal (developer fallback).",
    "endpoint": "bytedance/seedance-2.5/text-to-video",
    "inputs": {
     "prompt": "prompt",
@@ -196,7 +304,7 @@
    "id": "video.seedance_i2v",
    "group": "video",
    "label": "Seedance 2.5 (image)",
-   "description": "Animate a frame: the viewport, the camera or an image file is the first frame.",
+   "description": "Animate a frame: the viewport, the camera or an image file is the first frame. On fal (developer fallback).",
    "endpoint": "bytedance/seedance-2.5/image-to-video",
    "inputs": {
     "prompt": "prompt",
@@ -227,7 +335,7 @@
    "id": "video.kling3_t2v",
    "group": "video",
    "label": "Kling 3 Pro (text)",
-   "description": "Text to video.",
+   "description": "Text to video. On fal (developer fallback).",
    "endpoint": "fal-ai/kling-video/v3/pro/text-to-video",
    "inputs": {
     "prompt": "prompt",
@@ -261,7 +369,7 @@
    "id": "video.kling3_i2v",
    "group": "video",
    "label": "Kling 3 Pro (image)",
-   "description": "Animate a frame from the viewport, the camera or a file.",
+   "description": "Animate a frame from the viewport, the camera or a file. On fal (developer fallback).",
    "endpoint": "fal-ai/kling-video/v3/pro/image-to-video",
    "inputs": {
     "prompt": "prompt",

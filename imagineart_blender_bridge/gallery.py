@@ -929,8 +929,7 @@ class IAB_OT_gallery_scroll(bpy.types.Operator):
 
 
 USE_AS_INPUT = {  # what an image result can feed (user-started, so no approval prompt; the click is the approval)
-    "image": ["model3d.tripo_image", "model3d.trellis2", "video.seedance_i2v", "video.kling3_i2v", "image.edit_seedream5",
-              "tools.upscale_image", "tools.remove_bg"],
+    "image": ["model3d.tripo_image", "model3d.trellis2", "ia.video", "ia.image", "ia.enhance", "ia.remove_bg"],
 }
 
 

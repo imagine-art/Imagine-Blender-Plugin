@@ -15,7 +15,7 @@ import types
 
 import bpy
 
-PROTOCOL = 4
+PROTOCOL = 5
 RETRY_S = 3.0
 PACKAGE = __package__
 
@@ -106,6 +106,9 @@ def _reader(port, token, info):
                             with _lock:
                                 _outbox.insert(0, q)
                             break
+                elif t == "ia":
+                    from .providers import imagineart
+                    imagineart.on_answer(m)
                 elif t == "account":
                     from . import account
                     account.on_answer(m)

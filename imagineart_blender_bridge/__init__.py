@@ -243,7 +243,7 @@ class IAB_PT_main(_Base, bpy.types.Panel):
             row = col.row()
             row.operator("iab.disconnect" if (st["sock"] or st["want"]) else "iab.connect")
         if not jobs.fal_settings()[0]:
-            col.label(text="Generation: add a fal key in Settings", icon='KEYINGSET')
+            col.label(text="3D and panoramas (fal): add a fal key", icon='KEYINGSET')
         running = [j for j in jobs.jobs.values() if j["status"] not in ("done", "failed", "import failed", "cancelled")]
         if running:
             col.label(text=f"{len(running)} generation(s) running", icon='SORTTIME')

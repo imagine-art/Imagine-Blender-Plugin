@@ -161,7 +161,11 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
         raise ProviderError("Blender is set to work offline: turn on Allow Online Access (Preferences > System > "
                             "Network) to generate")
     key, base = fal_settings()
-    if not key:
+    on_ia = is_imagineart(feature)
+    if on_ia:
+        if link.state.get("status") != "connected":
+            raise ProviderError("ImagineArt generation goes through the bridge: connect first (ImagineArt panel)")
+    elif not key:
         raise ProviderError("no fal key: add it in ImagineArt > Settings")
     # validate first (cheap, no capture or export yet)
     probe = list(image_files) + (["<capture>"] if source in ("viewport", "camera") else [])
@@ -180,9 +184,61 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
            "outdir": output_dir(), "error": None, "_on_done": on_done, "_stop": False, "place": place}
     with _lock:
         jobs[jid] = job
-    threading.Thread(target=_worker, args=(job, feature, pending_args, key, base), daemon=True).start()
+    if on_ia:
+        job["service"] = "ImagineArt"
+    threading.Thread(target=_ia_worker if on_ia else _worker, args=(job, feature, pending_args, key, base), daemon=True).start()
     _save_history()
     return jid
+
+
+def is_imagineart(feature):
+    return feature.get("provider") == "imagineart"
+
+
+def _ia_worker(job, feature, pending_args, key=None, base=None):
+    """ImagineArt through the bridge: upload inputs, start the tool, follow the queued assets, download."""
+    from .providers.imagineart import ImagineArtClient
+    try:
+        client = ImagineArtClient()
+        prompt, images, params, mesh = pending_args
+        if images or mesh:
+            phase(job, "uploading")
+        args = build_args(feature, prompt, images, params, mesh, to_url=client.upload)
+        phase(job, "submitting")
+        sub = client.submit(feature["tool"], args)
+        job["sub"] = {k: sub[k] for k in ("provider", "tool", "ids")}
+        _save_history()  # resumable from here
+        _ia_follow(job, feature, client, sub)
+    except Exception as e:
+        _fail(job, e)
+    _done.put(job["id"])
+
+
+def _ia_follow(job, feature, client, sub):
+    def on_status(s):
+        if s != job["status"]:
+            phase(job, s)
+    urls = client.wait(sub, on_status=on_status, timeout=feature.get("timeout", 1800), should_stop=lambda: job["_stop"])
+    _collect(job, feature, {"_urls": urls})
+
+
+def _ia_resume_worker(job, feature):
+    from .providers.imagineart import ImagineArtClient
+    try:
+        phase(job, "resumed")
+        _ia_follow(job, feature, ImagineArtClient(), {**job["sub"], "done": []})
+    except Exception as e:
+        _fail(job, e)
+    _done.put(job["id"])
+
+
+def _fail(job, e):
+    if job.get("_stop"):
+        job["error"] = f"cancelled{'' if 'ImagineArt' not in str(e) else ' (' + str(e) + ')'}"
+        phase(job, "cancelled")
+    else:
+        job["error"] = f"{type(e).__name__}: {e}"
+        phase(job, "failed")
 
 
 def phase(job, status):
@@ -272,10 +328,13 @@ def resume(jid=None):
             feature = catalog.get(j["feature"])
         except KeyError:
             continue
-        if j.get("sub") and key:
+        if j.get("sub") and (j["sub"].get("provider") == "imagineart" or key):
             j["_stop"], j["_thread"] = False, True
             j.setdefault("files", [])
-            threading.Thread(target=_resume_worker, args=(j, feature, key, base), daemon=True).start()
+            if j["sub"].get("provider") == "imagineart":
+                threading.Thread(target=_ia_resume_worker, args=(j, feature), daemon=True).start()
+            else:
+                threading.Thread(target=_resume_worker, args=(j, feature, key, base), daemon=True).start()
             out.append(j["id"])
         elif not j.get("sub"):
             j["error"] = "Blender closed before this job was submitted (nothing was charged)"
@@ -287,8 +346,8 @@ def resume(jid=None):
 
 def _collect(job, feature, out):
     if True:
-        urls = []
-        for path in [feature["output"]["path"], *feature["output"].get("extra", [])]:
+        urls = list(out.get("_urls") or [])
+        for path in [] if urls else [feature["output"]["path"], *feature["output"].get("extra", [])]:
             v = _get(out, path)
             if isinstance(v, str):
                 urls.append(v)

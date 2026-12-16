@@ -51,4 +51,5 @@ def brief(f):
             ("optional" if (inp.get("image") or inp.get("images")) else "none"),
             "mesh_input": "selected mesh" if inp.get("mesh") else "none",
             "knobs": sorted(f.get("knobs", {})), "result": f.get("import"), "price": f.get("price", ""),
+            "service": "ImagineArt" if f.get("provider") == "imagineart" else "fal",
             **({"license": f["license"]} if f.get("license") else {})}

@@ -1,6 +1,11 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.8.0 (with MCP 0.8.0, protocol 4). One plugin for macOS, Windows and Linux.
+**Status 2026-12-16:** v0.9.0 (with MCP 0.9.0, protocol 5). One plugin for macOS, Windows and Linux.
+- **ImagineArt is the default generator** for image and video (and enhance, remove background): first in the
+  Generate panel and the gallery's "use as input" menu, and for agents (`ia.*` features). It runs on the picked
+  organization's credits through the local bridge. fal stays for 3D, panoramas and mesh tools.
+
+**Earlier, v0.8.0:**
 - **ImagineArt account panel** (sidebar > ImagineArt > ImagineArt account): shows which ImagineArt organization
   (personal account or a team) spends the credits and keeps the generations, a menu to switch it, and its credit
   balance. Blender asks the local bridge, which uses the MCP's sign-in: the token never enters Blender. A switch
@@ -137,6 +142,8 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16: ImagineArt is the default for image and video, fal the fallback and the 3D / panorama provider. Owner:
+  "for testing and our purposes, yes" (after the first paid ImagineArt run passed).
 - 2026-12-16: an organization switch in the side panel. Owner: "i need option on the side panel to change the org
   too". The first real sign-in showed ImagineArt defaults to the organization last used, which can be a team's.
 - 2026-12-16: the gallery is a landscape strip tied to the bottom of the viewport that scrolls sideways. Owner:
