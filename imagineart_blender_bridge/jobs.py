@@ -160,6 +160,12 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
     return jid
 
 
+def phase(job, status):
+    """Record a status change with seconds since the job started (shown in job_status as 'phases')."""
+    job["status"] = status
+    job.setdefault("phases", []).append([status, round(time.time() - job["created"], 1)])
+
+
 def cancel(jid):
     j = jobs.get(jid)
     if j and j["status"] in ("queued", "uploading", "IN_QUEUE", "IN_PROGRESS"):
@@ -174,12 +180,14 @@ def data_uri_check(path):
 def _worker(job, feature, pending_args, key, base):
     try:
         client = FalClient(key, base)
-        job["status"] = "uploading"
+        phase(job, "uploading")
         prompt, images, params, mesh = pending_args
         args = build_args(feature, prompt, images, params, mesh, to_url=client.upload)
+        phase(job, "submitting")
 
         def on_status(s, st):
-            job["status"] = s
+            if s != job["status"]:
+                phase(job, s)
             pos = st.get("queue_position")
             job["queue_position"] = pos
         sub, out = client.run(feature["endpoint"], args, on_status=on_status, timeout=feature.get("timeout", 900),
@@ -195,7 +203,7 @@ def _worker(job, feature, pending_args, key, base):
         urls = [u for u in urls if u]
         if not urls:
             raise ProviderError(f"no output at {feature['output']['path']} in {str(out)[:300]}")
-        job["status"] = "downloading"
+        phase(job, "downloading")
         ext_default = feature["output"].get("ext", "")
         for n, u in enumerate(urls):
             ext = os.path.splitext(u.split("?")[0])[1] or ext_default
@@ -203,12 +211,12 @@ def _worker(job, feature, pending_args, key, base):
                 ext = ext_default
             name = f"{feature['id'].replace('.', '_')}_{job['id']}_{n}{ext}"
             job["files"].append(download(u, os.path.join(job["outdir"], feature["group"], name)))
-        job["status"] = "downloaded"
+        phase(job, "downloaded")
         if out.get("seed") is not None:
             job["seed"] = out.get("seed")
     except Exception as e:
-        job["status"] = "failed"
         job["error"] = f"{type(e).__name__}: {e}"
+        phase(job, "failed")
     _done.put(job["id"])
 
 
@@ -323,7 +331,7 @@ def pump():
         if job["status"] == "downloaded":
             try:
                 job["imported"] = _import(job)
-                job["status"] = "done"
+                phase(job, "done")
             except Exception as e:
                 job["status"] = "import failed"
                 job["error"] = f"{type(e).__name__}: {e}"

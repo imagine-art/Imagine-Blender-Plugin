@@ -17,7 +17,13 @@ drives Blender through tool calls. The plugin has no prompt box and no model of 
   - 12 of 12 tests pass, among them generate, image landing and the `job_done` event coming back, plus spend deny
     and the approval-timeout event.
   - All 22 features ran with real fal example outputs (no-key pilot).
-- **Not yet run against paid fal:** needs a saved fal key.
+- **Paid pilot passed 2026-12-16** (`docs/paid_pilot_v0.5.0.png`): an MCP client drove a test Blender.
+  - Seedream 5 Pro image: 32 s.
+  - That image to 3D with Tripo H3.5: 83 s. Phases: upload 4 s, queue and generate 70 s, download 5 s, import 1 s.
+  - The GLB imported, the `job_done` event reached the agent, and a version was saved.
+  - Tripo models come in about 1 m tall, so the agent should scale them to real size.
+  - The first try stalled in the upload phase for 60 s, so nothing was submitted or billed; the cause is not
+    reproduced. Jobs now record timed phases (`phases` in job_status) so a stall shows where it stopped.
 - **Removed in 0.5.0** (owner 2026-12-16): the in-Blender chat agent, the OpenRouter client and the viewport prompt
   box (`docs/prompt_box_v0.4.0_removed.png`; the code is in git history at 0.4.0).
 
