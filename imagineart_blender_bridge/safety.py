@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Dispatch with safety: every agent command (from the MCP bridge or the in-Blender agent chat) passes through
-`submit` on the main thread.
+"""Dispatch with safety: every agent command (from the MCP bridge) passes through `submit` on the main thread.
 
 Kinds (commands.COMMANDS): read, file, edit, code (arbitrary Python), spend (starts a paid generation).
 - code follows the "Run Python" policy: ask (default) / allow / deny.
@@ -141,6 +140,7 @@ def decide(approve, key=None):
         return False
     k = key if key in pending else next(iter(pending))
     p = pending.pop(k)
+    link.event("approval", cmd=p["cmd"], kind=p["kind"], approved=bool(approve), summary=p["summary"][:300])
     if approve:
         _run(p["cmd"], p["args"], p["kind"], p["reply"], p["origin"])
     else:
@@ -156,20 +156,20 @@ def _expire():
         if time.time() - p["t0"] > limit:
             pending.pop(k)
             p["reply"](False, {"error": f"approval timed out after {int(limit)} s (nobody answered in Blender)"})
+            link.event("approval", cmd=p["cmd"], kind=p["kind"], approved=False, reason="timed out")
             log(p["cmd"], p["kind"], False, "approval timed out", p["origin"])
             redraw()
 
 
 def pump():
     """Main-thread timer: bridge commands, agent tool calls, finished jobs, approval expiry."""
-    from . import agent, jobs
+    from . import jobs
     while True:
         try:
             m = link.inbox.get_nowait()
         except Exception:
             break
         handle(m)
-    agent.pump()
     jobs.pump()
     _expire()
     return 0.05

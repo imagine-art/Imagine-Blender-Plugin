@@ -15,13 +15,13 @@ import types
 
 import bpy
 
-PROTOCOL = 2
+PROTOCOL = 3
 RETRY_S = 3.0
 PACKAGE = __package__
 
 inbox = queue.Queue()
 state = {"sock": None, "thread": None, "status": "disconnected", "error": "", "stop": False, "want": False,
-         "bridge_protocol": None}
+         "bridge_protocol": None, "agent": {"active": False, "name": ""}}
 _lock = threading.Lock()
 
 
@@ -42,6 +42,11 @@ def state_dir():
     if os.name == "nt":
         return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ImagineArtBlender")
     return os.path.expanduser("~/.local/share/ImagineArtBlender")
+
+
+def event(event_kind, /, **data):
+    """Blender -> agent: queued by the bridge until the agent reads blender_live_events."""
+    send({"type": "event", "kind": event_kind, "data": data})
 
 
 def send(obj):
@@ -78,6 +83,8 @@ def _reader(port, token, info):
                     send({"type": "pong"})
                 elif t == "welcome":
                     state["bridge_protocol"] = m.get("protocol")
+                elif t == "agent":
+                    state["agent"] = {"active": bool(m.get("active")), "name": m.get("name") or ""}
                 elif "cmd" in m:
                     inbox.put(m)
     except Exception as e:

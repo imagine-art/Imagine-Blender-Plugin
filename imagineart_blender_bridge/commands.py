@@ -286,7 +286,7 @@ def generate(args):
         if not os.path.isabs(f) or not os.path.isfile(f):
             raise FileNotFoundError(f"not an existing absolute path: {f}")
     jid = jobs.start(args["feature"], args.get("prompt", ""), files, args.get("source"), args.get("params"),
-                     origin=args.get("_origin", "agent"))
+                     origin="agent")
     return {"job": jid, "status": jobs.jobs[jid]["status"]}
 
 

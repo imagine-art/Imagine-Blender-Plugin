@@ -328,6 +328,8 @@ def pump():
                 job["status"] = "import failed"
                 job["error"] = f"{type(e).__name__}: {e}"
         job["finished"] = time.time()
+        link.event("job_done" if job["status"] == "done" else "job_failed", job=job["id"], feature=job["feature"],
+                   status=job["status"], imported=job.get("imported"), files=job.get("files"), error=job.get("error"))
         cb = job.pop("_on_done", None)
         if cb:
             try:

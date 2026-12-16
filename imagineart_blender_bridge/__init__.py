@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""ImagineArt for Blender: generate images, video, 3D and environments, and work with an AI agent, with the user in control.
+"""ImagineArt for Blender: let any AI agent (Claude, ChatGPT or any MCP client) drive Blender and generate images,
+video, 3D and environments, with the user in control.
+
+The model lives in the user's own AI app; it directs the work through MCP tool calls. Blender answers each call and
+pushes events back (jobs finished, approvals answered) through the local bridge.
 
 Modules: link.py (outbound connection to the local MCP bridge), commands.py (what an agent can do), safety.py
-(approvals, undo checkpoints, activity), jobs.py + catalog.py + providers/ (generation on fal), agent.py (the
-prompt box's chat agent), this file (preferences, sidebar, operators).
+(approvals, undo checkpoints, activity), jobs.py + catalog.py + providers/ (generation on fal), this file
+(preferences, sidebar, operators).
 """
 import json
 import os
@@ -11,7 +15,7 @@ import textwrap
 
 import bpy
 
-from . import agent, catalog, commands, jobs, link, promptbar, safety
+from . import catalog, commands, jobs, link, safety
 from .providers import ProviderError
 
 link.PACKAGE = __package__
@@ -53,24 +57,15 @@ class IAB_Prefs(bpy.types.AddonPreferences):
     approval_timeout: bpy.props.IntProperty(name="Approval timeout (s)", default=90, min=10, max=900)
     port: bpy.props.IntProperty(name="Bridge port", default=9346, min=1024, max=65535)
     auto_connect: bpy.props.BoolProperty(name="Connect when Blender starts", default=False)
-    show_prompt_bar: bpy.props.BoolProperty(name="Prompt box in the viewport", default=True,
-                                            description="Show the ImagineArt prompt box at the bottom of 3D viewports",
-                                            update=lambda self, ctx: promptbar.redraw_all())
     # Providers. Until ImagineArt sign-in exists these are the user's own keys (stored in Blender's preferences file).
     fal_key: bpy.props.StringProperty(name="fal key", subtype='PASSWORD', default="",
                                       description="Your fal.ai API key (or set FAL_KEY). Later: ImagineArt sign-in")
     fal_base: bpy.props.StringProperty(name="Generation endpoint", default="",
                                        description="Empty = https://queue.fal.run (later the ImagineArt gateway)")
-    llm_key: bpy.props.StringProperty(name="Chat key", subtype='PASSWORD', default="",
-                                      description="OpenRouter (or any OpenAI-compatible) key; later ImagineArt credits")
-    llm_base: bpy.props.StringProperty(name="Chat endpoint", default="",
-                                       description="Empty = https://openrouter.ai/api/v1 (later the ImagineArt gateway)")
-    llm_model: bpy.props.StringProperty(name="Chat model", default="",
-                                        description="Empty = anthropic/claude-sonnet-5.5")
 
     def draw(self, context):
         col = self.layout.column()
-        for k in ("show_prompt_bar", "agent_enabled", "exec_policy", "spend_policy", "approval_timeout", "auto_connect", "port",
+        for k in ("agent_enabled", "exec_policy", "spend_policy", "approval_timeout", "auto_connect", "port",
                   "fal_key", "fal_base", "llm_key", "llm_base", "llm_model"):
             col.prop(self, k)
 
@@ -102,7 +97,6 @@ class IAB_State(bpy.types.PropertyGroup):
     seed: bpy.props.IntProperty(name="Seed", default=-1, min=-1, description="-1 = random")
     negative: bpy.props.StringProperty(name="Avoid", default="")
     extra: bpy.props.StringProperty(name="Extra JSON", default="", description='More provider fields, e.g. {"steps": 30}')
-    chat_input: bpy.props.StringProperty(name="Ask", default="")
 
 
 def _wrap(col, text, width=38, limit=40):
@@ -196,36 +190,6 @@ class IAB_OT_cancel_job(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class IAB_OT_chat_send(bpy.types.Operator):
-    bl_idname = "iab.chat_send"
-    bl_label = "Send"
-    bl_description = "Send to the ImagineArt agent"
-
-    def execute(self, context):
-        s = context.scene.iab
-        if agent.send(s.chat_input):
-            s.chat_input = ""
-        return {'FINISHED'}
-
-
-class IAB_OT_chat_stop(bpy.types.Operator):
-    bl_idname = "iab.chat_stop"
-    bl_label = "Stop"
-
-    def execute(self, context):
-        agent.stop()
-        return {'FINISHED'}
-
-
-class IAB_OT_chat_new(bpy.types.Operator):
-    bl_idname = "iab.chat_new"
-    bl_label = "New chat"
-
-    def execute(self, context):
-        agent.new_chat()
-        return {'FINISHED'}
-
-
 # ---------------- sidebar ----------------
 class _Base:
     bl_space_type = 'VIEW_3D'
@@ -237,15 +201,27 @@ class IAB_PT_main(_Base, bpy.types.Panel):
     bl_label = "ImagineArt"
 
     def draw(self, context):
+        p = link.prefs()
+        st = link.state
         col = self.layout.column()
-        fal_key, _ = jobs.fal_settings()
-        chat_key = agent.chat_settings()[0]
-        if not fal_key or not chat_key:
-            col.label(text="Add your keys in Settings below", icon='KEYINGSET')
-        row = col.row()
-        row.scale_y = 1.3
-        row.operator("iab.prompt_focus", text="Describe what you'd want to generate", icon='ADD')
-        col.prop(link.prefs(), "show_prompt_bar")
+        col.prop(p, "agent_enabled")
+        if not p.agent_enabled:
+            col.label(text="Turn this on, then ask your AI app to work in Blender", icon='INFO')
+        else:
+            linked = st["status"] == "connected"
+            ag = st["agent"]
+            if linked and ag["active"]:
+                col.label(text=f"{ag['name'] or 'An agent'} is working in Blender", icon='LINKED')
+            elif linked:
+                col.label(text="Ready: waiting for an AI agent", icon='LINKED')
+            else:
+                col.label(text=f"Bridge: {st['status']}", icon='FILE_REFRESH' if st["status"] == "reconnecting" else 'UNLINKED')
+                if st["error"]:
+                    _wrap(col, st["error"], 38, 3)
+            row = col.row()
+            row.operator("iab.disconnect" if (st["sock"] or st["want"]) else "iab.connect")
+        if not jobs.fal_settings()[0]:
+            col.label(text="Generation: add a fal key in Settings", icon='KEYINGSET')
         running = [j for j in jobs.jobs.values() if j["status"] not in ("done", "failed", "import failed")]
         if running:
             col.label(text=f"{len(running)} generation(s) running", icon='SORTTIME')
@@ -262,7 +238,7 @@ class IAB_PT_approvals(_Base, bpy.types.Panel):
     def draw(self, context):
         p = next(iter(safety.pending.values()))
         col = self.layout.column()
-        who = "The chat agent" if p["origin"] == "chat" else "An external agent"
+        who = link.state["agent"]["name"] or "The agent"
         col.label(text=f"{who} asks ({len(safety.pending)})", icon='QUESTION')
         col.label(text=safety.ASK_TEXT[p["kind"]])
         box = col.box()
@@ -271,35 +247,6 @@ class IAB_PT_approvals(_Base, bpy.types.Panel):
         row.scale_y = 1.3
         row.operator("iab.approve", text="Yes", icon='CHECKMARK')
         row.operator("iab.deny", text="No", icon='CANCEL')
-
-
-class IAB_PT_agent(_Base, bpy.types.Panel):
-    bl_label = "Conversation"
-    bl_options = {'DEFAULT_CLOSED'}
-    bl_parent_id = "IAB_PT_main"
-
-    def draw(self, context):
-        s = context.scene.iab
-        col = self.layout.column()
-        tr = agent.state["transcript"][-10:]
-        if not tr:
-            col.label(text="Ask for anything: build, light, generate...", icon='INFO')
-        for e in tr:
-            icon = {"user": 'USER', "assistant": 'OUTLINER_OB_LIGHT', "tool": 'TOOL_SETTINGS',
-                    "error": 'ERROR'}.get(e["role"], 'INFO')
-            box = col.box()
-            box.label(text=e["role"] if e["role"] != "assistant" else "ImagineArt", icon=icon)
-            _wrap(box, e["text"], 38, 14 if e["role"] == "assistant" else 3)
-        if agent.state["busy"]:
-            col.label(text=agent.state["status"] or "working...", icon='SORTTIME')
-        row = col.row(align=True)
-        row.prop(s, "chat_input", text="")
-        row.operator("iab.chat_stop" if agent.state["busy"] else "iab.chat_send",
-                     text="" , icon='CANCEL' if agent.state["busy"] else 'PLAY')
-        row = col.row()
-        row.operator("iab.chat_new", icon='FILE_NEW')
-        u = agent.state["usage"]
-        row.label(text=f"tokens {u['prompt'] + u['completion']:,}")
 
 
 class IAB_PT_generate(_Base, bpy.types.Panel):
@@ -360,25 +307,6 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
                     _wrap(box, j["error"], 38, 2)
 
 
-class IAB_PT_connection(_Base, bpy.types.Panel):
-    bl_label = "External agents (MCP)"
-    bl_parent_id = "IAB_PT_main"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        p = link.prefs()
-        st = link.state
-        col = self.layout.column()
-        col.prop(p, "agent_enabled")
-        icon = {'connected': 'LINKED', 'reconnecting': 'FILE_REFRESH'}.get(st["status"], 'UNLINKED')
-        col.label(text=f"Agent link: {st['status']}", icon=icon)
-        if st["error"] and st["status"] != "connected":
-            _wrap(col, st["error"], 38, 3)
-        row = col.row()
-        row.enabled = bool(p.agent_enabled)
-        row.operator("iab.disconnect" if (st["sock"] or st["want"]) else "iab.connect")
-
-
 class IAB_PT_safety(_Base, bpy.types.Panel):
     bl_label = "Safety"
     bl_parent_id = "IAB_PT_main"
@@ -405,10 +333,6 @@ class IAB_PT_settings(_Base, bpy.types.Panel):
         col.prop(p, "fal_key")
         col.prop(p, "fal_base")
         col.separator()
-        col.label(text="Agent chat (OpenRouter for now)")
-        col.prop(p, "llm_key")
-        col.prop(p, "llm_base")
-        col.prop(p, "llm_model")
         col.label(text="Keys are kept in Blender's preferences file.", icon='INFO')
         col.label(text="Results go to <blend folder>/imagineart/")
 
@@ -427,8 +351,8 @@ class IAB_PT_activity(_Base, bpy.types.Panel):
 
 
 CLASSES = (IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect, IAB_OT_approve, IAB_OT_deny, IAB_OT_generate,
-           IAB_OT_cancel_job, IAB_OT_chat_send, IAB_OT_chat_stop, IAB_OT_chat_new,
-           IAB_PT_main, IAB_PT_approvals, IAB_PT_agent, IAB_PT_generate, IAB_PT_connection, IAB_PT_safety,
+           IAB_OT_cancel_job,
+           IAB_PT_main, IAB_PT_approvals, IAB_PT_generate, IAB_PT_safety,
            IAB_PT_settings, IAB_PT_activity)
 
 
@@ -446,20 +370,16 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Scene.iab = bpy.props.PointerProperty(type=IAB_State)
-    promptbar.register()
     jobs.load_history()
-    agent.load()
     _start_pump()
     bpy.app.timers.register(_auto, first_interval=1.0)
 
 
 def unregister():
     link.disconnect()
-    agent.stop()
     for fn in (safety.pump, link._watch):
         if bpy.app.timers.is_registered(fn):
             bpy.app.timers.unregister(fn)
-    promptbar.unregister()
     del bpy.types.Scene.iab
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

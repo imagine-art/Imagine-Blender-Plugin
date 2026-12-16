@@ -1,45 +1,30 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.4.0 (Phase 2 on fal; see the MCP repo's `docs/PRODUCT_PLAN.md`).
-- **Prompt box in the viewport** (new in 0.4.0, `promptbar.py`; sheet: `docs/prompt_box_v0.4.0.png`):
-  - Styled after ImagineArt's web prompt box: a dark pill with +, "Describe what you'd want to generate", mic and
-    send.
-  - Click it to open the card: tabs (Agent, Image, Video, 3D, Environment, Tools), model / aspect / duration chips,
-    the cost, and "What will you create today?" above it.
-  - Also: a status capsule for running jobs, the agent panel at the bottom right, and approval cards above the box.
-  - Driven with real simulated clicks and keys in Blender 5.2.2: open, type, switch tab, pick a model, send, Esc,
-    approve.
-  - The mic is a placeholder: it says voice is coming.
-- **No-key pilot:** all 22 features were run in a UI Blender with real fal example outputs. Every one downloaded,
-  imported and was placed beside the scene. Only the paid queue call was faked. The real fal and OpenRouter servers
-  reject a missing key with a clear message.
-- **Generate** (sidebar): 22 features in 5 tabs: Image, Video, 3D, Environment, Tools.
-  - The input can be the viewport, the scene camera, an image file or the selected mesh.
-  - Results land in the scene: image and video planes, GLB/FBX in their own collection, panoramas as the world.
-  - Runs on fal.ai with the user's key; the catalog is `catalog.json`, with fields checked against each endpoint's
-    public schema.
-- **Agent** (sidebar prompt box): chat with a model over any OpenAI-compatible endpoint (OpenRouter now, the
-  ImagineArt gateway billed in credits later).
-  - It can look at the viewport, read the scene, import, run Python and generate.
-  - It goes through the same safety rules as external agents.
-- **External agents (MCP):** protocol 2 plus `list_features`, `generate`, `job_status`.
+**Status 2026-12-16:** v0.5.0. The AI model lives in the user's own app (Claude, ChatGPT or any MCP client) and
+drives Blender through tool calls. The plugin has no prompt box and no model of its own.
+- **Two-way link** (protocol 3):
+  - Agent to Blender: commands (scene, objects, screenshots, import, Python, generate, save).
+  - Blender to agent: events the agent reads with `blender_live_events`: `job_done` / `job_failed` for
+    generations, `approval` when the user answers Yes / No or a request times out.
+  - The sidebar shows which agent is driving Blender (the MCP client's own name).
+- **Generation on fal:** 22 features (`catalog.json`); results are placed beside the scene. The agent starts them
+  with `blender_generate`, which waits for the result by default. The sidebar Generate panel stays for manual use.
 - **Safety:**
   - External agents are off until allowed.
-  - Python (Run Python policy) and paid generations from any agent (Agent generations policy) ask first by default.
-    Unanswered requests expire.
-  - Generations the user starts from the sidebar need no extra click.
+  - Python and paid generations ask first by default; unanswered requests expire.
   - Undo checkpoints before edits; an activity log.
 - **Tested:**
-  - End to end with fake fal and chat servers in background Blender (MCP repo `test/generate.test.mjs`).
-  - All 22 catalog features build valid arguments.
-  - The UI was captured in Blender 5.2.2 (`docs/sidebar_v0.3.0.png`).
-- **Not yet run against the paid services:** no fal or OpenRouter key has been used yet; the CDN upload path in
-  particular is untested. The popup and Ctrl+Z still need a hand check.
+  - 12 of 12 tests pass, among them generate, image landing and the `job_done` event coming back, plus spend deny
+    and the approval-timeout event.
+  - All 22 features ran with real fal example outputs (no-key pilot).
+- **Not yet run against paid fal:** needs a saved fal key.
+- **Removed in 0.5.0** (owner 2026-12-16): the in-Blender chat agent, the OpenRouter client and the viewport prompt
+  box (`docs/prompt_box_v0.4.0_removed.png`; the code is in git history at 0.4.0).
 
 The Blender side of `imagineart-blender-mcp` (sibling repo). It connects **out** to the local bridge (127.0.0.1) and
 runs the agent's commands on Blender's main thread, with the user in control. Blender itself opens no port.
 
-![Sidebar: approval, agent chat, Generate](docs/sidebar_v0.3.0.png)
+
 
 ## Install
 1. Build the zip: `./package.sh`. It writes `dist/imagineart_blender_bridge-<version>.zip` and needs Blender on
@@ -86,14 +71,16 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
 ## Providers (switchable)
 - Generation: `providers/fal.py`, the fal queue (submit, status, result, cancel; CDN upload with inline fallback).
   The base URL is a setting, so it can point at the ImagineArt gateway later.
-- Chat: `providers/llm.py`, OpenAI-compatible `/chat/completions` with tools. Defaults: OpenRouter,
-  `anthropic/claude-sonnet-5.5`.
-- Keys: Settings panel (Blender preferences file) or env `FAL_KEY` / `IAB_FAL_KEY`, `OPENROUTER_API_KEY` /
-  `IAB_LLM_KEY`. Later: ImagineArt sign-in replaces both.
+- Keys: Settings panel (Blender preferences file) or env `FAL_KEY` / `IAB_FAL_KEY`. Later: ImagineArt sign-in.
 - Results: `<blend folder>/imagineart/<group>/`, or the state folder for unsaved files. Never overwritten.
-  History is in `history.json`, the chat in `chat.json`.
+  History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16: no model inside the plugin. Owner: "we'll just have claude direct and do everything", "claude or any
+  mcp will run it so it probably needs a 2 way communication thing", "it can be claude, gpt or any other llm",
+  "dont need prompt box anymore - the llm directs and gives the calls for it". So the bridge carries events back to
+  the agent (long-poll), and the chat agent, the OpenRouter client and the prompt box were removed. Supersedes the
+  OpenRouter and prompt box decisions below.
 - 2026-12-16: the prompt box follows the reference plugin's structure: a collapsed pill that opens into a card with
   mode tabs and chips; a status capsule; a separate agent panel; while typing, only text keys are taken. Owner:
   "look at how higgs does it and we'll be doing it similiar", with ImagineArt's web prompt box as the look. We draw
