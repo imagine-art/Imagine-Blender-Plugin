@@ -183,7 +183,8 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
     job = {"id": jid, "feature": feature_id, "label": feature["label"], "group": feature["group"],
            "endpoint": feature["endpoint"], "prompt": prompt, "inputs": [os.path.basename(i) for i in images],
            "status": "queued", "origin": origin, "created": time.time(), "files": [], "imported": [],
-           "outdir": output_dir(), "error": None, "_on_done": on_done, "_stop": False, "place": place}
+           "outdir": output_dir(), "error": None, "_on_done": on_done, "_stop": False, "place": place,
+           "input_paths": list(images), "params": dict(params or {})}  # for Retry
     with _lock:
         jobs[jid] = job
     if on_ia:
@@ -277,6 +278,41 @@ def _fail(job, e):
     else:
         job["error"] = f"{type(e).__name__}: {e}"
         phase(job, "failed")
+
+
+_STATUS_TEXT = {"queued": "Starting", "submitting": "Starting", "uploading": "Uploading input", "resumed": "Generating",
+                "downloading": "Downloading", "downloaded": "Placing", "done": "Done", "cancelled": "Cancelled",
+                "failed": "Failed", "import failed": "Failed"}
+_WAITING = {"in_queue", "queued", "pending", "waiting", "submitted", "starting"}
+_WORKING = {"in_progress", "processing", "running", "generating", "started", "in progress"}
+
+
+def status_text(status):
+    """One plain wording for every provider's states: Starting, Uploading input, Waiting in line, Generating,
+    Downloading, Placing, Done, Failed, Cancelled, or a step name (e.g. remove_background -> Remove background)."""
+    s = str(status or "")
+    if s in _STATUS_TEXT:
+        return _STATUS_TEXT[s]
+    low = s.lower().replace("-", "_")
+    if low in _WAITING:
+        return "Waiting in line"
+    if low in _WORKING or low.replace("_", " ") in _WORKING:
+        return "Generating"
+    return s.replace("_", " ").capitalize() if s else "Starting"
+
+
+def retry(jid):
+    """Start a failed or cancelled job again with the same feature, prompt, inputs, settings and placement."""
+    j = jobs.get(jid)
+    if not j:
+        raise KeyError(f"no job {jid}")
+    files = [f for f in j.get("input_paths") or [] if os.path.isfile(f)]
+    if j.get("inputs") and not files:
+        raise ValueError("its input images are gone; start it again from the sidebar")
+    new = start(j["feature"], j.get("prompt", ""), files, None, j.get("params") or None, origin="user", place=j.get("place"))
+    j["hidden"] = True  # the new tile replaces the failed one
+    _save_history()
+    return new
 
 
 def phase(job, status):

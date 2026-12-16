@@ -33,7 +33,7 @@ FILTERS = [("all", "All"), ("image", "Images"), ("video", "Video"), ("model", "3
            ("audio", "Sound")]
 KIND_LABEL = {"image": "Image", "video": "Video", "model": "3D", "environment": "World", "audio": "Sound", "file": "File"}
 G = {"open": False, "filter": "all", "scroll": 0.0, "rects": {}, "hover": None, "drag": None, "last_click": (None, 0.0),
-     "flash": ("", 0.0), "tiles": {}}
+     "flash": ("", 0.0), "tiles": {}, "tilex": {}}
 _tex = {}  # raw preview path -> (mtime, GPUTexture)
 _budget = [4]
 _handles = []
@@ -274,12 +274,16 @@ def items():
             continue
         out.append({"id": j["id"], "label": j.get("label", ""), "kind": "running", "status": j.get("status", ""),
                     "created": j.get("created", time.time()), "group": j.get("group", "")})
+    for j in reversed(list(jobs.jobs.values())):  # failed ones stay until retried or removed
+        if j.get("status") in ("failed", "import failed") and not j.get("hidden") and not j.get("dismissed"):
+            out.append({"id": j["id"], "label": j.get("label", ""), "kind": "failed", "error": j.get("error") or "",
+                        "created": j.get("created", time.time()), "group": j.get("group", "")})
     for it in jobs.gallery_items():
         out.append(it)
     f = G["filter"]
     if f != "all":
         grp = {"image": "image", "video": "video", "model": "model3d", "environment": "environment", "audio": "audio"}[f]
-        out = [i for i in out if i["kind"] == f or (i["kind"] == "running" and i.get("group") == grp)]
+        out = [i for i in out if i["kind"] == f or (i["kind"] in ("running", "failed") and i.get("group") == grp)]
     return out
 
 
@@ -409,7 +413,11 @@ def _draw_drawer(L, R, area):
     foot = "Drag onto the scene, an object or another editor. Double-click adds it. Right-click for more."
     if hv and hv.startswith("tile:"):
         hit_ = G["tiles"].get(area.as_pointer(), {}).get(hv[5:])
-        if hit_ and hit_[1]["kind"] != "running":
+        if hit_ and hit_[1]["kind"] == "failed":
+            foot = f"Failed: {hit_[1].get('error') or 'no reason given'}"
+        elif hit_ and hit_[1]["kind"] == "running":
+            foot = f"{_short(hit_[1]['label'])}: {jobs.status_text(hit_[1]['status'])}. The X cancels it."
+        elif hit_:
             foot = f"{KIND_LABEL.get(hit_[1]['kind'], 'File')}: {hit_[1]['label']}"
     room = close[0] - 16 * s - (cx0 + 10 * s)
     if room > 80 * s:
@@ -457,19 +465,49 @@ def _draw_drawer(L, R, area):
         _rrect((gx0 + (view - bw) * pos, y + 5 * s, bw, 3 * s), 1.5 * s, (1, 1, 1, 0.18))
 
 
+def _short(label):
+    import re
+    return re.sub(r"\s*\(ImagineArt[^)]*\)", "", label or "")
+
+
 def _draw_tile(it, r, s, need):
     x, y, w, h = r
     img_r = (x, y + 34 * s, w, w)
     hov = G["hover"] == f"tile:{it['id']}"
     dragging = G["drag"] and G["drag"].get("item", {}).get("id") == it["id"] and G["drag"].get("moving")
     _rrect(img_r, 12 * s, C_TILE)
-    if it["kind"] == "running":
-        pulse = 0.5 + 0.5 * math.sin(time.time() * 3)
-        _rrect(img_r, 12 * s, (C_ACCENT[0], C_ACCENT[1], C_ACCENT[2], 0.06 + 0.06 * pulse))
-        _spinner(x + w / 2, y + 34 * s + w / 2, 10 * s, s)
-        secs = int(time.time() - it.get("created", time.time()))
-        _text(x + 2 * s, y + 18 * s, _fit(it["label"], 12 * s, w - 4 * s), 12 * s, C_TEXT)
-        _text(x + 2 * s, y + 3 * s, f"{it['status']}  {secs} s", 11 * s, C_ACCENT)
+    if it["kind"] in ("running", "failed"):
+        label = _short(it["label"])
+        if it["kind"] == "running":
+            pulse = 0.5 + 0.5 * math.sin(time.time() * 3)
+            _rrect(img_r, 12 * s, (C_ACCENT[0], C_ACCENT[1], C_ACCENT[2], 0.06 + 0.06 * pulse))
+            _spinner(x + w / 2, y + 34 * s + w / 2, 10 * s, s)
+            secs = int(time.time() - it.get("created", time.time()))
+            _text(x + 2 * s, y + 18 * s, _fit(label, 12 * s, w - 4 * s), 12 * s, C_TEXT)
+            _text(x + 2 * s, y + 3 * s, _fit(f"{jobs.status_text(it['status'])}  {secs} s", 11 * s, w - 4 * s), 11 * s, C_ACCENT)
+        else:
+            _rrect(img_r, 12 * s, (0.85, 0.25, 0.25, 0.10), (0.85, 0.3, 0.3, 0.7) if hov else None, 2.0)
+            _text(x + 10 * s, y + 34 * s + w - 24 * s, "Failed", 12 * s, (1.0, 0.45, 0.45, 1.0))
+            words, line, yy = (it.get("error") or "").split(), "", y + 34 * s + w - 44 * s
+            for wd in words:  # the reason, wrapped into the tile (4 lines)
+                if _tw(line + " " + wd, 10.5 * s) > w - 20 * s and line:
+                    _text(x + 10 * s, yy, line, 10.5 * s, C_DIM); yy -= 15 * s; line = wd
+                    if yy < y + 34 * s + 30 * s:
+                        line = ""; break
+                else:
+                    line = (line + " " + wd).strip()
+            if line:
+                _text(x + 10 * s, yy, _fit(line, 10.5 * s, w - 20 * s), 10.5 * s, C_DIM)
+            _text(x + 10 * s, y + 34 * s + 9 * s, "Right-click: Retry", 10.5 * s, C_ACCENT)
+            _text(x + 2 * s, y + 18 * s, _fit(label, 12 * s, w - 4 * s), 12 * s, C_TEXT)
+            _text(x + 2 * s, y + 3 * s, "failed", 11 * s, C_FAINT)
+        xr = (x + w - 24 * s, y + 34 * s + w - 24 * s, 18 * s, 18 * s)  # cancel / remove
+        _rrect(xr, 9 * s, (0, 0, 0, 0.55) if G["hover"] != f"tilex:{it['id']}" else C_BTN)
+        k = 4 * s
+        cx, cy = xr[0] + xr[2] / 2, xr[1] + xr[3] / 2
+        _line([(cx - k, cy - k), (cx + k, cy + k)], C_TEXT, 1.5)
+        _line([(cx - k, cy + k), (cx + k, cy - k)], C_TEXT, 1.5)
+        G["tilex"][it["id"]] = xr
         return
     png, raw = thumbs.paths(it)
     tex = _texture(raw) if os.path.isfile(raw) else None
@@ -485,7 +523,7 @@ def _draw_tile(it, r, s, need):
     bw = _tw(lab, 10 * s) + 12 * s
     _rrect((x + 7 * s, y + 34 * s + w - 7 * s - 18 * s, bw, 18 * s), 9 * s, (0, 0, 0, 0.55))
     _text(x + 13 * s, y + 34 * s + w - 7 * s - 13 * s, lab, 10 * s, C_TEXT)
-    _text(x + 2 * s, y + 18 * s, _fit(it["label"], 12 * s, w - 4 * s), 12 * s, C_TEXT)
+    _text(x + 2 * s, y + 18 * s, _fit(_short(it["label"]), 12 * s, w - 4 * s), 12 * s, C_TEXT)
     sub = "by agent" if it.get("origin") == "agent" else "by you"
     _text(x + 2 * s, y + 3 * s, sub, 11 * s, C_FAINT)
 
@@ -542,7 +580,11 @@ def hit(area, px, py):
         if name in rects and _inside(rects[name], px, py):
             return name
     if "grid" in rects and _inside(rects["grid"], px, py):
-        for jid, (r, it) in G["tiles"].get(area.as_pointer(), {}).items():
+        tiles = G["tiles"].get(area.as_pointer(), {})
+        for jid, xr in list(G["tilex"].items()):
+            if jid in tiles and _inside(xr, px, py):
+                return f"tilex:{jid}"
+        for jid, (r, it) in tiles.items():
             if _inside(r, px, py):
                 return f"tile:{jid}"
         return "grid"
@@ -555,7 +597,15 @@ def tile_item(area, name):
     if not name or not name.startswith("tile:"):
         return None
     hit_ = G["tiles"].get(area.as_pointer(), {}).get(name[5:])
-    return hit_[1] if hit_ and hit_[1]["kind"] != "running" else None
+    return hit_[1] if hit_ and hit_[1]["kind"] not in ("running", "failed") else None
+
+
+def any_tile(area, name):
+    """The tile under the cursor, running and failed ones included (for the right-click menu)."""
+    if not name or not name.startswith("tile"):
+        return None
+    hit_ = G["tiles"].get(area.as_pointer(), {}).get(name.split(":", 1)[1])
+    return hit_[1] if hit_ else None
 
 
 def redraw_all():
@@ -714,6 +764,8 @@ def place(item, target=None, location=None, face_index=-1, height=None, toward=N
         return scene_kit.add_sound(f, None, item["label"])
     if k == "environment":
         return {"did": "world", "made": jobs._set_world_hdri(f)}
+    if mode in ("material", "backdrop", "cutout"):
+        return _place_piece(item, ob, location, height)
     if k in ("image", "video") and ob is not None and ob.type == 'CAMERA':
         return {"did": "camera_reference", "camera": ob.name, "slot": _camera_reference(ob, f, k == "video")}
     if k in ("image", "video") and ob is not None and ob.type == 'MESH':
@@ -742,6 +794,34 @@ def place(item, target=None, location=None, face_index=-1, height=None, toward=N
     if objs:
         bpy.context.view_layer.objects.active = bpy.data.objects[objs[0]]
     return {"did": "placed", "objects": objs, **({"scale": scaled} if scaled else {})}
+
+
+def _place_piece(item, ob, location, height):
+    """Material, backdrop and cutout results do the same thing from the gallery as when they were made:
+    a tiling material on the mesh, a plate filling the camera view, a card standing up and facing the camera."""
+    from . import scene_kit
+    mode, f, label = item["mode"], item["file"], item["label"]
+    made = dict((jobs.jobs.get(item["id"]) or {}).get("place") or {})
+    if mode == "material":
+        if ob is not None and ob.type == 'MESH':
+            targets = [ob.name]
+        else:
+            targets = [o.name for o in bpy.context.selected_objects if o.type == 'MESH']
+        if not targets:
+            raise ValueError("drop it on a mesh, or select meshes and choose Add to the scene")
+        return scene_kit.build("material", f, {"targets": targets, "tile": made.get("tile") or 1.0}, label)
+    if mode == "backdrop":
+        cam = ob if ob is not None and ob.type == 'CAMERA' else bpy.context.scene.camera
+        if cam is None:
+            raise ValueError("a backdrop needs a scene camera")
+        return scene_kit.build("backdrop", f, {"camera": cam.name, "distance": made.get("distance")}, label)
+    if location is None and ob is not None:  # cutout dropped on an object: stand on top of it
+        bpy.context.view_layer.update()
+        b = jobs._world_bounds([ob])
+        location = [(b[0].x + b[1].x) / 2, (b[0].y + b[1].y) / 2, b[1].z] if b else list(ob.location)
+    if location is None:
+        location = list(bpy.context.scene.cursor.location)
+    return scene_kit.build("cutout", f, {"location": list(location), "height": height or made.get("height") or 1.7}, label)
 
 
 def find_item(item_id):
@@ -918,7 +998,9 @@ def _finish(area_ptr, item, mode, mx, my):
         from . import safety
         safety.log("gallery", "edit", True, f"{item['label']}: {r['did']}", "user")
         link.event("placed", item=item["id"], label=item["label"], by="user", **r)
-        flash({"world": "World set", "texture": f"Textured {r.get('object', '')}"}.get(r["did"], "Added to the scene"))
+        flash({"world": "World set", "texture": f"Textured {r.get('object', '')}",
+               "material": f"Material on {', '.join(r.get('objects', []))[:40]}", "backdrop": "Backdrop behind the camera view",
+               "cutout": "Cutout card added"}.get(r["did"], "Added to the scene"))
     except Exception as e:
         flash(f"Could not place it: {e}"[:90])
     redraw_all()
@@ -962,11 +1044,30 @@ class IAB_OT_gallery_action(bpy.types.Operator):
 
     def execute(self, context):
         from . import catalog, platform_util, safety
+        j = _job(self.item)
+        if self.action in ("retry", "cancel", "copy_error", "dismiss"):  # running / failed tiles
+            try:
+                if self.action == "retry":
+                    jobs.retry(self.item)
+                    safety.log("generate", "spend", True, f"retry {j.get('label', '')}"[:120], "user")
+                    flash(f"{_short(j.get('label', 'Generation'))} started again")
+                elif self.action == "cancel":
+                    flash("Cancelling..." if jobs.cancel(self.item) else "Too late to cancel: it is downloading")
+                elif self.action == "copy_error":
+                    context.window_manager.clipboard = j.get("error") or ""
+                    flash("Error copied")
+                else:
+                    j["dismissed"] = True
+                    jobs._save_history()
+            except Exception as e:
+                self.report({'WARNING'}, f"ImagineArt: {e}")
+                return {'CANCELLED'}
+            redraw_all()
+            return {'FINISHED'}
         it = find_item(self.item)
         if it is None:
             self.report({'WARNING'}, "That result is gone")
             return {'CANCELLED'}
-        j = _job(self.item)
         try:
             if self.action == "add":
                 r = place(it)
@@ -1005,11 +1106,27 @@ class IAB_OT_gallery_menu(bpy.types.Operator):
     bl_options = {'INTERNAL'}
 
     def invoke(self, context, event):
-        it = tile_item(context.area, G["hover"]) if context.area else None
+        it = any_tile(context.area, G["hover"]) if context.area else None
         if it is None:
             return {'PASS_THROUGH'}
         j = _job(it["id"])
         from . import catalog
+        if it["kind"] in ("running", "failed"):
+            def draw_job(menu, ctx):
+                lay = menu.layout
+                if it["kind"] == "running":
+                    o = lay.operator("iab.gallery_action", text="Cancel", icon='X')
+                    o.action, o.item = "cancel", it["id"]
+                    return
+                o = lay.operator("iab.gallery_action", text="Retry (paid)", icon='FILE_REFRESH')
+                o.action, o.item = "retry", it["id"]
+                o = lay.operator("iab.gallery_action", text="Copy the error", icon='COPYDOWN')
+                o.action, o.item = "copy_error", it["id"]
+                o = lay.operator("iab.gallery_action", text="Remove", icon='X')
+                o.action, o.item = "dismiss", it["id"]
+            title = f"Failed: {_short(it['label'])}" if it["kind"] == "failed" else _short(it["label"])
+            context.window_manager.popup_menu(draw_job, title=title[:48], icon='ERROR' if it["kind"] == "failed" else 'SORTTIME')
+            return {'FINISHED'}
 
         def draw(menu, ctx):
             lay = menu.layout
@@ -1081,6 +1198,8 @@ class IAB_GT_gallery_hit(bpy.types.Gizmo):
             self.action = "close"
         elif name and name.startswith("filter:"):
             self.action = name
+        elif name and name.startswith("tilex:"):
+            self.action = name
         G["drag"] = {"item": self.item or {}, "moving": False, "mouse": (px, py), "area": area.as_pointer()}
         return {'RUNNING_MODAL'}
 
@@ -1134,6 +1253,17 @@ class IAB_GT_gallery_hit(bpy.types.Gizmo):
             G["open"] = False
         elif self.action and self.action.startswith("filter:"):
             G["filter"], G["scroll"] = self.action[7:], 0.0
+        elif self.action and self.action.startswith("tilex:"):
+            jid = self.action[6:]
+            j = jobs.jobs.get(jid) or {}
+            if j.get("status") in ("failed", "import failed"):
+                j["dismissed"] = True
+                jobs._save_history()
+                flash("Removed")
+            elif jobs.cancel(jid):
+                flash("Cancelling...")
+            else:
+                flash("Too late to cancel: it is downloading")
         elif self.item is not None:
             ap, item = self.area.as_pointer(), self.item
             if d["moving"] and d.get("target_ok") and d.get("over"):

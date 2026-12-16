@@ -3,7 +3,7 @@
 <img src="docs/logo_256.png" width="128" alt="ImagineArt for Blender logo">
 
 
-**Status 2026-12-16:** v0.11.1 (with MCP 0.11.1, protocol 7): redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
+**Status 2026-12-16:** v0.11.2 (with MCP 0.11.2, protocol 7): redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
 - **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
   - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
   - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
@@ -151,6 +151,10 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16 (0.11.2): the gallery. Material, backdrop and cutout results do the same thing when placed from the
+  gallery as when made. Failed jobs stay as red tiles with the reason (right-click: Retry, Copy the error, Remove).
+  Running tiles say Starting / Uploading input / Waiting in line / Generating / Downloading / a step name, for every
+  provider, and have an X that cancels. Owner: "Fix those three".
 - 2026-12-16 (0.11.1): the redesign hid too much. Owner: "all the options are now hidden and not easily visible
   and accessible". Group buttons show their names, Account and Permissions are always shown, Settings is back.
 - 2026-12-16: no approval flow. Owner: "dont wait for the approval thing - remove that flow". Run Python and Paid

@@ -278,7 +278,7 @@ def _draw_jobs(layout):
     for j in show[-5:]:
         bad = j["status"] in ("failed", "import failed")
         r = box.row()
-        r.label(text=f"{_short_label(j['label'])[:24]}  {'failed' if bad else j['status']}",
+        r.label(text=f"{_short_label(j['label'])[:22]}  {jobs.status_text(j['status'])}",
                 icon='ERROR' if bad else 'SORTTIME')
         if bad:
             r.operator("iab.dismiss_job", text="", icon='X', emboss=False).job = j["id"]
