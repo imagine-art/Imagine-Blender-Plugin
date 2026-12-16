@@ -39,11 +39,17 @@ def redraw():
         pass
 
 
-def _checkpoint(label):
+def checkpoint(message):
+    """Save an undo step (B-20: the operator is bpy.ops.ed.undo_push; there is no bpy.ed module)."""
     try:
-        bpy.ed.undo_push(message=f"ImagineArt agent: {label}")
+        bpy.ops.ed.undo_push(message=message)
+        return True
     except Exception:
-        pass  # no undo stack in background mode
+        return False  # no undo stack in background mode
+
+
+def _checkpoint(label):
+    checkpoint(f"ImagineArt agent: {label}")
 
 
 def summary(cmd, args):

@@ -15,7 +15,7 @@ import textwrap
 
 import bpy
 
-from . import catalog, commands, jobs, link, safety
+from . import catalog, commands, gallery, jobs, link, safety
 from .providers import ProviderError
 
 link.PACKAGE = __package__
@@ -62,11 +62,13 @@ class IAB_Prefs(bpy.types.AddonPreferences):
                                       description="Your fal.ai API key (or set FAL_KEY). Later: ImagineArt sign-in")
     fal_base: bpy.props.StringProperty(name="Generation endpoint", default="",
                                        description="Empty = https://queue.fal.run (later the ImagineArt gateway)")
+    show_gallery: bpy.props.BoolProperty(name="Generations button in the viewport", default=True,
+                                         description="Show the Generations button and gallery in 3D viewports")
 
     def draw(self, context):
         col = self.layout.column()
         for k in ("agent_enabled", "exec_policy", "spend_policy", "approval_timeout", "auto_connect", "port",
-                  "fal_key", "fal_base", "llm_key", "llm_base", "llm_model"):
+                  "fal_key", "fal_base", "show_gallery"):
             col.prop(self, k)
 
 
@@ -225,6 +227,9 @@ class IAB_PT_main(_Base, bpy.types.Panel):
         running = [j for j in jobs.jobs.values() if j["status"] not in ("done", "failed", "import failed")]
         if running:
             col.label(text=f"{len(running)} generation(s) running", icon='SORTTIME')
+        n = len(jobs.gallery_items())
+        col.operator("iab.gallery_toggle", text=("Close generations" if gallery.G["open"] else f"Generations ({n})"),
+                     icon='IMAGE_BACKGROUND')
 
 
 class IAB_PT_approvals(_Base, bpy.types.Panel):
@@ -371,6 +376,7 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.Scene.iab = bpy.props.PointerProperty(type=IAB_State)
     jobs.load_history()
+    gallery.register()
     _start_pump()
     bpy.app.timers.register(_auto, first_interval=1.0)
 
@@ -380,6 +386,7 @@ def unregister():
     for fn in (safety.pump, link._watch):
         if bpy.app.timers.is_registered(fn):
             bpy.app.timers.unregister(fn)
+    gallery.unregister()
     del bpy.types.Scene.iab
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

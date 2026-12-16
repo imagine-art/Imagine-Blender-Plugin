@@ -1,0 +1,862 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Generations gallery in the 3D viewport.
+
+A "Generations" button sits at the bottom right of every 3D viewport. It opens a drawer with everything generated
+(by the user or an agent, on fal or ImagineArt): thumbnails in a grid, newest first, running jobs on top, filter
+chips (All, Images, Video, 3D, Worlds).
+
+Drag a tile out of the drawer and drop it:
+- on an object: an image or video becomes that object's texture (the material slot under the cursor); a model is
+  placed standing on the surface where you dropped it;
+- on empty space: it is placed on the floor there (images and videos as planes);
+- an environment sets the world wherever you drop it.
+Double-click a tile to add it beside the scene. Every drop is one undo step.
+
+Mechanics: gpu + blf in a POST_PIXEL handler; an invisible gizmo takes hover, clicks and drags with its own
+invoke/modal/exit (B-14, B-19); placing runs from a timer right after the release.
+"""
+import math
+import os
+import time
+
+import blf
+import bpy
+import gpu
+from bpy_extras import view3d_utils
+from gpu_extras.batch import batch_for_shader
+from mathutils import Vector
+
+from . import jobs, link, thumbs
+
+FILTERS = [("all", "All"), ("image", "Images"), ("video", "Video"), ("model", "3D"), ("environment", "Worlds")]
+KIND_LABEL = {"image": "Image", "video": "Video", "model": "3D", "environment": "World", "file": "File"}
+G = {"open": False, "filter": "all", "scroll": 0.0, "rects": {}, "hover": None, "drag": None, "last_click": (None, 0.0),
+     "flash": ("", 0.0), "tiles": {}}
+_tex = {}  # raw preview path -> (mtime, GPUTexture)
+_budget = [4]
+_handles = []
+
+C_CARD = (0.075, 0.075, 0.078, 0.96)
+C_TILE = (0.13, 0.13, 0.14, 1.0)
+C_EDGE = (1, 1, 1, 0.08)
+C_EDGE_HI = (1, 1, 1, 0.22)
+C_TEXT = (0.96, 0.96, 0.96, 1.0)
+C_DIM = (0.58, 0.58, 0.60, 1.0)
+C_FAINT = (0.40, 0.40, 0.42, 1.0)
+C_ACCENT = (0.62, 0.42, 1.0, 1.0)  # ImagineArt violet
+C_ACCENT_BG = (0.62, 0.42, 1.0, 0.20)
+C_CHIP_ON = (1, 1, 1, 0.12)
+C_BTN = (1, 1, 1, 0.07)
+
+
+def _enabled():
+    return bool(getattr(link.prefs(), "show_gallery", True))
+
+
+def _scale():
+    return bpy.context.preferences.system.ui_scale
+
+
+# ---------------- drawing primitives ----------------
+_sh = {}
+
+
+def _shader(name):
+    if name not in _sh:
+        _sh[name] = gpu.shader.from_builtin(name)
+    return _sh[name]
+
+
+def _rr_points(x, y, w, h, r, seg=8):
+    r = max(0.0, min(r, w / 2, h / 2))
+    pts = []
+    for cx, cy, a0 in ((x + w - r, y + h - r, 0), (x + r, y + h - r, 90), (x + r, y + r, 180), (x + w - r, y + r, 270)):
+        for i in range(seg + 1):
+            a = math.radians(a0 + 90 * i / seg)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
+
+def _fill(pts, color):
+    cx = sum(p[0] for p in pts) / len(pts)
+    cy = sum(p[1] for p in pts) / len(pts)
+    tris = []
+    for i in range(len(pts)):
+        tris += [(cx, cy), pts[i], pts[(i + 1) % len(pts)]]
+    gpu.state.blend_set('ALPHA')  # blf.draw turns blending off (B-15)
+    sh = _shader('UNIFORM_COLOR')
+    sh.uniform_float("color", color)
+    batch_for_shader(sh, 'TRIS', {"pos": tris}).draw(sh)
+
+
+def _line(pts, color, width=1.0, closed=False):
+    gpu.state.blend_set('ALPHA')
+    sh = _shader('POLYLINE_UNIFORM_COLOR')
+    pts = list(pts) + ([pts[0]] if closed else [])
+    sh.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+    sh.uniform_float("lineWidth", width)
+    sh.uniform_float("color", color)
+    batch_for_shader(sh, 'LINE_STRIP', {"pos": pts}).draw(sh)
+
+
+def _rrect(r, radius, fill=None, edge=None, width=1.0):
+    pts = _rr_points(*r, radius)
+    if fill:
+        _fill(pts, fill)
+    if edge:
+        _line(pts, edge, width, closed=True)
+
+
+def _text(x, y, s, size, color):
+    blf.size(0, size)
+    blf.color(0, *color)
+    blf.position(0, x, y, 0)
+    blf.draw(0, s)
+
+
+def _tw(s, size):
+    blf.size(0, size)
+    return blf.dimensions(0, s)[0]
+
+
+def _fit(s, size, width):
+    if _tw(s, size) <= width:
+        return s
+    while s and _tw(s + "...", size) > width:
+        s = s[:-1]
+    return s + "..."
+
+
+def _inside(r, px, py):
+    x, y, w, h = r
+    return x <= px <= x + w and y <= py <= y + h
+
+
+_img_sh = [None]
+
+
+def _image_shader():
+    """Textured quad clipped to a rounded rectangle (falls back to the plain built-in image shader)."""
+    if _img_sh[0] is None:
+        try:
+            info = gpu.types.GPUShaderCreateInfo()
+            info.vertex_in(0, 'VEC2', "pos")
+            info.vertex_in(1, 'VEC2', "uv")
+            iface = gpu.types.GPUStageInterfaceInfo("iab_gallery_iface")
+            iface.smooth('VEC2', "uvI")
+            iface.smooth('VEC2', "pI")
+            info.vertex_out(iface)
+            info.push_constant('MAT4', "ModelViewProjectionMatrix")
+            info.push_constant('VEC4', "rect")
+            info.push_constant('FLOAT', "radius")
+            info.push_constant('FLOAT', "alpha")
+            info.sampler(0, 'FLOAT_2D', "image")
+            info.fragment_out(0, 'VEC4', "FragColor")
+            info.vertex_source("void main(){ uvI = uv; pI = pos; "
+                               "gl_Position = ModelViewProjectionMatrix * vec4(pos, 0.0, 1.0); }")
+            info.fragment_source(
+                "void main(){ vec2 c = rect.xy + rect.zw * 0.5; vec2 q = abs(pI - c) - (rect.zw * 0.5 - vec2(radius));"
+                " float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;"
+                " float m = clamp(0.5 - d, 0.0, 1.0); vec4 col = texture(image, uvI);"
+                " FragColor = vec4(col.rgb, col.a * m * alpha); }")
+            _img_sh[0] = ("custom", gpu.shader.create_from_info(info))
+        except Exception:
+            _img_sh[0] = ("builtin", _shader('IMAGE'))
+    return _img_sh[0]
+
+
+def _texture(raw):
+    try:
+        mt = os.path.getmtime(raw)
+    except OSError:
+        return None
+    hit = _tex.get(raw)
+    if hit and hit[0] == mt:
+        return hit[1]
+    if _budget[0] <= 0:
+        return None  # a few new previews per redraw, so opening the gallery never stalls
+    _budget[0] -= 1
+    try:
+        w, h, data = thumbs.read_raw(raw)
+        try:
+            import numpy as np
+            vals = (np.frombuffer(data, dtype=np.uint8).astype(np.float32) / 255.0).tolist()
+        except ImportError:
+            vals = [b / 255.0 for b in data]
+        buf = gpu.types.Buffer('FLOAT', w * h * 4, vals)
+        tex = gpu.types.GPUTexture((w, h), format='RGBA16F', data=buf)
+    except Exception:
+        return None
+    _tex[raw] = (mt, tex)
+    return tex
+
+
+def _draw_image(tex, r, radius, alpha=1.0, cover=True):
+    """Draw tex into rect r (x, y, w, h), cropped to fill it (cover) or fitted inside it."""
+    x, y, w, h = r
+    tw, th = tex.width, tex.height
+    u0, v0, u1, v1 = 0.0, 0.0, 1.0, 1.0
+    if cover:
+        ta, ra = tw / th, w / h
+        if ta > ra:
+            k = ra / ta
+            u0, u1 = 0.5 - k / 2, 0.5 + k / 2
+        else:
+            k = ta / ra
+            v0, v1 = 0.5 - k / 2, 0.5 + k / 2
+    else:
+        ta, ra = tw / th, w / h
+        if ta > ra:
+            nh = w / ta
+            y, h = y + (h - nh) / 2, nh
+        else:
+            nw = h * ta
+            x, w = x + (w - nw) / 2, nw
+    pos = [(x, y), (x + w, y), (x + w, y + h), (x, y), (x + w, y + h), (x, y + h)]
+    uv = [(u0, v0), (u1, v0), (u1, v1), (u0, v0), (u1, v1), (u0, v1)]
+    kind, sh = _image_shader()
+    gpu.state.blend_set('ALPHA')
+    batch = batch_for_shader(sh, 'TRIS', {"pos": pos, "uv" if kind == "custom" else "texCoord": uv})
+    sh.bind()
+    if kind == "custom":
+        sh.uniform_float("ModelViewProjectionMatrix", gpu.matrix.get_projection_matrix() @ gpu.matrix.get_model_view_matrix())
+        sh.uniform_float("rect", (x, y, w, h))
+        sh.uniform_float("radius", radius)
+        sh.uniform_float("alpha", alpha)
+    sh.uniform_sampler("image", tex)
+    batch.draw(sh)
+
+
+# ---------------- icons for tiles without a preview ----------------
+def _icon(kind, cx, cy, k, col):
+    if kind == "model":
+        a = [(cx, cy + k), (cx + k * 0.87, cy + k * 0.5), (cx + k * 0.87, cy - k * 0.5), (cx, cy - k),
+             (cx - k * 0.87, cy - k * 0.5), (cx - k * 0.87, cy + k * 0.5)]
+        _line(a, col, 1.5, closed=True)
+        _line([(cx - k * 0.87, cy + k * 0.5), (cx, cy), (cx + k * 0.87, cy + k * 0.5)], col, 1.5)
+        _line([(cx, cy), (cx, cy - k)], col, 1.5)
+    elif kind == "video":
+        _fill([(cx - k * 0.45, cy - k * 0.6), (cx + k * 0.65, cy), (cx - k * 0.45, cy + k * 0.6)], col)
+    elif kind == "environment":
+        pts = [(cx + k * math.cos(2 * math.pi * i / 36), cy + k * math.sin(2 * math.pi * i / 36)) for i in range(36)]
+        _line(pts, col, 1.5, closed=True)
+        _line([(cx - k, cy), (cx + k, cy)], col, 1.2)
+        _line([(cx + k * 0.45 * math.cos(math.pi * i / 18 - math.pi / 2), cy + k * math.sin(math.pi * i / 18 - math.pi / 2))
+               for i in range(19)], col, 1.2)
+    else:
+        _rrect((cx - k * 0.8, cy - k * 0.6, k * 1.6, k * 1.2), 3, None, col, 1.5)
+        _fill([(cx - k * 0.6, cy - k * 0.4), (cx - k * 0.1, cy + k * 0.2), (cx + k * 0.2, cy - k * 0.1),
+               (cx + k * 0.6, cy - k * 0.4)], col)
+
+
+def _spinner(cx, cy, r, s):
+    t = time.time() * 4
+    for i in range(10):
+        a = t - i * 0.35
+        al = 1.0 - i / 10
+        _fill([(cx + r * math.cos(a) + 1.6 * s * math.cos(j * math.pi / 4), cy + r * math.sin(a) + 1.6 * s * math.sin(j * math.pi / 4))
+               for j in range(8)], (C_ACCENT[0], C_ACCENT[1], C_ACCENT[2], al))
+
+
+# ---------------- data ----------------
+def items():
+    """Running jobs first, then finished results newest first, filtered."""
+    out = []
+    for j in reversed(list(jobs.jobs.values())):
+        if j.get("status") in ("done", "failed", "import failed"):
+            continue
+        out.append({"id": j["id"], "label": j.get("label", ""), "kind": "running", "status": j.get("status", ""),
+                    "created": j.get("created", time.time()), "group": j.get("group", "")})
+    for it in jobs.gallery_items():
+        out.append(it)
+    f = G["filter"]
+    if f != "all":
+        grp = {"image": "image", "video": "video", "model": "model3d", "environment": "environment"}[f]
+        out = [i for i in out if i["kind"] == f or (i["kind"] == "running" and i.get("group") == grp)]
+    return out
+
+
+def flash(msg):
+    G["flash"] = (msg, time.time())
+
+
+# ---------------- layout + draw ----------------
+def _visible_span(area, region):
+    x0, x1 = 0, region.width
+    for r in area.regions:
+        if r.type == 'UI' and r.width > 1 and r.x > region.x:
+            x1 = min(x1, r.x - region.x)
+        if r.type == 'TOOLS' and r.width > 1:
+            x0 = max(x0, r.x + r.width - region.x)
+    return x0, x1
+
+
+def layout(area, region):
+    s = _scale()
+    x0, x1 = _visible_span(area, region)
+    m = 14 * s
+    pill_h = 34 * s
+    n_done = len(jobs.gallery_items())
+    label = f"Generations  {n_done}" if n_done else "Generations"
+    pill_w = _tw(label, 13 * s) + 54 * s
+    L = {"s": s, "pill": (x1 - m - pill_w, m, pill_w, pill_h), "pill_label": label}
+    if G["open"]:
+        nav = 64 * s  # the navigation gizmo and its zoom/pan buttons stay usable
+        w = min(330 * s, (x1 - x0) - 2 * m - nav)
+        top = region.height - 60 * s
+        bottom = m + pill_h + 10 * s
+        L["drawer"] = (x1 - nav - w, bottom, w, max(200 * s, top - bottom))
+    return L
+
+
+def draw():
+    ctx = bpy.context
+    area, region = ctx.area, ctx.region
+    if not _enabled() or area is None or region is None or region.type != 'WINDOW':
+        return
+    L = layout(area, region)
+    s = L["s"]
+    _budget[0] = 4
+    R = {}
+    gpu.state.blend_set('ALPHA')
+    _draw_pill(L, R)
+    if G["open"]:
+        _draw_drawer(L, R, area)
+    d = G["drag"]
+    if d and d.get("moving") and d.get("area") == area.as_pointer():
+        _draw_ghost(d, region, s)
+    msg, t = G["flash"]
+    if msg and time.time() - t < 3:
+        px, py, pw, ph = L["pill"]
+        tw = _tw(msg, 12 * s) + 28 * s
+        fr = (px - tw - 8 * s, py + (ph - 28 * s) / 2, tw, 28 * s)
+        _rrect(fr, 14 * s, C_CARD, C_EDGE)
+        _text(fr[0] + 14 * s, fr[1] + 9 * s, msg, 12 * s, C_TEXT)
+    gpu.state.blend_set('NONE')
+    G["rects"][area.as_pointer()] = R
+
+
+def _draw_pill(L, R):
+    s = L["s"]
+    r = L["pill"]
+    hov = G["hover"] == "pill"
+    _rrect(r, r[3] / 2, C_CARD, C_EDGE_HI if (hov or G["open"]) else C_EDGE)
+    x, y, w, h = r
+    # 2x2 grid icon
+    gx, gy, k = x + 16 * s, y + h / 2 - 6 * s, 5 * s
+    for i in range(2):
+        for j in range(2):
+            _rrect((gx + i * (k + 2 * s), gy + j * (k + 2 * s), k, k), 1.5 * s, C_ACCENT if G["open"] else C_TEXT)
+    _text(x + 38 * s, y + h / 2 - 5 * s, L["pill_label"], 13 * s, C_TEXT)
+    if any(j.get("status") not in ("done", "failed", "import failed") for j in jobs.jobs.values()):
+        _spinner(x + w - 12 * s, y + h - 8 * s, 3 * s, s * 0.6)
+    R["pill"] = r
+
+
+def _draw_drawer(L, R, area):
+    s = L["s"]
+    x, y, w, h = L["drawer"]
+    R["drawer"] = L["drawer"]
+    _rrect(L["drawer"], 16 * s, C_CARD, C_EDGE)
+    pad = 14 * s
+    # header
+    ty = y + h - pad - 16 * s
+    _text(x + pad, ty, "Generations", 16 * s, C_TEXT)
+    close = (x + w - pad - 22 * s, ty - 4 * s, 22 * s, 22 * s)
+    _rrect(close, 11 * s, C_BTN if G["hover"] == "close" else None)
+    k = 5 * s
+    cx, cy = close[0] + close[2] / 2, close[1] + close[3] / 2
+    _line([(cx - k, cy - k), (cx + k, cy + k)], C_DIM, 1.5)
+    _line([(cx - k, cy + k), (cx + k, cy - k)], C_DIM, 1.5)
+    R["close"] = close
+    # filter chips
+    cy0 = ty - 38 * s
+    cx0 = x + pad
+    for key, label in FILTERS:
+        cw = _tw(label, 12 * s) + 20 * s
+        r = (cx0, cy0, cw, 26 * s)
+        on = G["filter"] == key
+        _rrect(r, 13 * s, C_CHIP_ON if on else (C_BTN if G["hover"] == f"filter:{key}" else None),
+               None if on else C_EDGE)
+        _text(cx0 + 10 * s, cy0 + 8 * s, label, 12 * s, C_TEXT if on else C_DIM)
+        R[f"filter:{key}"] = r
+        cx0 += cw + 6 * s
+    # grid
+    gx0, gx1 = x + pad, x + w - pad
+    g_top = cy0 - 12 * s
+    g_bot = y + 40 * s
+    R["grid"] = (gx0, g_bot, gx1 - gx0, g_top - g_bot)
+    cols = 2
+    gap = 10 * s
+    tw_ = (gx1 - gx0 - gap * (cols - 1)) / cols
+    th_ = tw_ + 34 * s
+    its = items()
+    rows = math.ceil(len(its) / cols)
+    content = rows * (th_ + gap)
+    G["scroll"] = max(0.0, min(G["scroll"], max(0.0, content - (g_top - g_bot))))
+    tiles = {}
+    need = []
+    vx, vy = gpu.state.viewport_get()[:2]  # scissor is in window pixels
+    gpu.state.scissor_test_set(True)
+    gpu.state.scissor_set(int(vx + gx0 - 2), int(vy + g_bot), int(gx1 - gx0 + 4), int(g_top - g_bot))
+    for i, it in enumerate(its):
+        col, row = i % cols, i // cols
+        tx = gx0 + col * (tw_ + gap)
+        ty_ = g_top - (row + 1) * th_ - row * gap + G["scroll"]
+        if ty_ + th_ < g_bot or ty_ > g_top:
+            continue
+        r = (tx, ty_, tw_, th_)
+        tiles[it["id"]] = (r, it)
+        _draw_tile(it, r, s, need)
+    gpu.state.scissor_test_set(False)
+    if need:
+        thumbs.request(need)
+    G["tiles"][area.as_pointer()] = tiles
+    # footer: hint, or what the hovered tile is
+    hv = G["hover"]
+    foot = "Drag onto the scene or an object. Double-click adds it."
+    if hv and hv.startswith("tile:"):
+        hit = tiles.get(hv[5:])
+        if hit and hit[1]["kind"] != "running":
+            it = hit[1]
+            foot = f"{KIND_LABEL.get(it['kind'], 'File')}: {it['label']}"
+    if not its:
+        msg = "Nothing here yet." if G["filter"] == "all" else "Nothing in this filter yet."
+        _text(gx0, g_top - 30 * s, msg, 13 * s, C_DIM)
+        _text(gx0, g_top - 52 * s, "Ask your AI app to generate something,", 12 * s, C_FAINT)
+        _text(gx0, g_top - 70 * s, "or use Generate in the ImagineArt sidebar.", 12 * s, C_FAINT)
+    _text(x + pad, y + 15 * s, _fit(foot, 11.5 * s, w - 2 * pad), 11.5 * s, C_FAINT)
+    if content > g_top - g_bot:  # scrollbar
+        frac = (g_top - g_bot) / content
+        bh = max(24 * s, (g_top - g_bot) * frac)
+        span = (g_top - g_bot) - bh
+        pos = G["scroll"] / max(1.0, content - (g_top - g_bot))
+        _rrect((x + w - 6 * s, g_top - bh - span * pos, 3 * s, bh), 1.5 * s, (1, 1, 1, 0.18))
+
+
+def _draw_tile(it, r, s, need):
+    x, y, w, h = r
+    img_r = (x, y + 34 * s, w, w)
+    hov = G["hover"] == f"tile:{it['id']}"
+    dragging = G["drag"] and G["drag"].get("item", {}).get("id") == it["id"] and G["drag"].get("moving")
+    _rrect(img_r, 12 * s, C_TILE)
+    if it["kind"] == "running":
+        pulse = 0.5 + 0.5 * math.sin(time.time() * 3)
+        _rrect(img_r, 12 * s, (C_ACCENT[0], C_ACCENT[1], C_ACCENT[2], 0.06 + 0.06 * pulse))
+        _spinner(x + w / 2, y + 34 * s + w / 2, 10 * s, s)
+        secs = int(time.time() - it.get("created", time.time()))
+        _text(x + 2 * s, y + 18 * s, _fit(it["label"], 12 * s, w - 4 * s), 12 * s, C_TEXT)
+        _text(x + 2 * s, y + 3 * s, f"{it['status']}  {secs} s", 11 * s, C_ACCENT)
+        return
+    png, raw = thumbs.paths(it)
+    tex = _texture(raw) if os.path.isfile(raw) else None
+    if tex is None:
+        need.append(it)
+        _icon(it["kind"], x + w / 2, y + 34 * s + w / 2, 16 * s, C_FAINT)
+    else:
+        _draw_image(tex, img_r, 12 * s, 0.35 if dragging else 1.0, cover=it["kind"] != "model")
+    if hov:
+        _rrect(img_r, 12 * s, None, C_ACCENT, 2.0)
+    # kind badge
+    lab = KIND_LABEL.get(it["kind"], "File")
+    bw = _tw(lab, 10 * s) + 12 * s
+    _rrect((x + 7 * s, y + 34 * s + w - 7 * s - 18 * s, bw, 18 * s), 9 * s, (0, 0, 0, 0.55))
+    _text(x + 13 * s, y + 34 * s + w - 7 * s - 13 * s, lab, 10 * s, C_TEXT)
+    _text(x + 2 * s, y + 18 * s, _fit(it["label"], 12 * s, w - 4 * s), 12 * s, C_TEXT)
+    sub = "by agent" if it.get("origin") == "agent" else "by you"
+    _text(x + 2 * s, y + 3 * s, sub, 11 * s, C_FAINT)
+
+
+def _draw_ghost(d, region, s):
+    mx, my = d["mouse"]
+    it = d["item"]
+    size = 76 * s
+    r = (mx + 10 * s, my - size - 10 * s, size, size)
+    _rrect(r, 12 * s, C_CARD, C_ACCENT, 2.0)
+    png, raw = thumbs.paths(it)
+    tex = _texture(raw) if os.path.isfile(raw) else None
+    if tex:
+        _draw_image(tex, (r[0] + 3 * s, r[1] + 3 * s, size - 6 * s, size - 6 * s), 10 * s, 0.92, cover=it["kind"] != "model")
+    else:
+        _icon(it["kind"], r[0] + size / 2, r[1] + size / 2, 16 * s, C_DIM)
+    msg = d.get("target_text") or ""
+    if msg:
+        tw = _tw(msg, 12 * s) + 24 * s
+        pr = (mx + 10 * s, my - size - 42 * s, tw, 26 * s)
+        _rrect(pr, 13 * s, C_ACCENT if d.get("target_ok", True) else C_CARD, None)
+        _text(pr[0] + 12 * s, pr[1] + 8 * s, msg, 12 * s, C_TEXT)
+
+
+def draw_view():
+    """POST_VIEW: outline the object a tile would land on."""
+    d = G["drag"]
+    ctx = bpy.context
+    if not d or not d.get("moving") or not ctx.area or d.get("area") != ctx.area.as_pointer():
+        return
+    name = d.get("target_obj")
+    ob = bpy.data.objects.get(name) if name else None
+    if ob is None:
+        return
+    bb = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
+    edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+    pts = []
+    for a, b in edges:
+        pts += [bb[a][:], bb[b][:]]
+    gpu.state.blend_set('ALPHA')
+    gpu.state.depth_test_set('NONE')
+    sh = _shader('POLYLINE_UNIFORM_COLOR')
+    sh.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+    sh.uniform_float("lineWidth", 2.0)
+    sh.uniform_float("color", C_ACCENT)
+    batch_for_shader(sh, 'LINES', {"pos": pts}).draw(sh)
+    gpu.state.blend_set('NONE')
+
+
+# ---------------- hit testing ----------------
+def hit(area, px, py):
+    rects = G["rects"].get(area.as_pointer(), {})
+    for name in ("pill", "close") + tuple(f"filter:{k}" for k, _ in FILTERS):
+        if name in rects and _inside(rects[name], px, py):
+            return name
+    if "grid" in rects and _inside(rects["grid"], px, py):
+        for jid, (r, it) in G["tiles"].get(area.as_pointer(), {}).items():
+            if _inside(r, px, py):
+                return f"tile:{jid}"
+        return "grid"
+    if "drawer" in rects and _inside(rects["drawer"], px, py):
+        return "drawer"
+    return None
+
+
+def tile_item(area, name):
+    if not name or not name.startswith("tile:"):
+        return None
+    hit_ = G["tiles"].get(area.as_pointer(), {}).get(name[5:])
+    return hit_[1] if hit_ and hit_[1]["kind"] != "running" else None
+
+
+def redraw_all():
+    wm = bpy.context.window_manager
+    if not wm:
+        return
+    for win in wm.windows:
+        for a in win.screen.areas:
+            if a.type == 'VIEW_3D':
+                a.tag_redraw()
+
+
+# ---------------- placing (shared with the agent command) ----------------
+def _ray(context, region, rv3d, mx, my):
+    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, (mx, my))
+    d = view3d_utils.region_2d_to_vector_3d(region, rv3d, (mx, my))
+    dg = context.evaluated_depsgraph_get()
+    ok, loc, nor, idx, ob, _m = context.scene.ray_cast(dg, origin, d)
+    if ok:
+        return ob, loc, nor, idx
+    if abs(d.z) > 1e-6:
+        t = -origin.z / d.z
+        if t > 0:
+            return None, origin + d * t, Vector((0, 0, 1)), -1
+    return None, origin + d * 10.0, Vector((0, 0, 1)), -1
+
+
+def describe(item, ob):
+    k = item["kind"]
+    if k == "environment":
+        return "Set as world", True
+    if k in ("image", "video") and ob is not None and ob.type == 'MESH':
+        return f"Texture {ob.name}", True
+    if ob is not None:
+        return f"Place on {ob.name}", True
+    return "Place on the floor", True
+
+
+def _apply_texture(ob, path, movie, slot_index=None, label=""):
+    img = bpy.data.images.load(path, check_existing=True)
+    mat = bpy.data.materials.new(f"ImagineArt {label or os.path.basename(path)}"[:63])
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = img
+    tex.location = (-420, 260)
+    if movie:
+        img.source = 'MOVIE'
+        tex.image_user.frame_duration = max(1, img.frame_duration)
+        tex.image_user.use_auto_refresh = True
+        tex.image_user.use_cyclic = True
+    if not ob.data.uv_layers:
+        coord = nt.nodes.new("ShaderNodeTexCoord")
+        coord.location = (-640, 260)
+        tex.projection = 'BOX'
+        tex.projection_blend = 0.2
+        nt.links.new(coord.outputs["Generated"], tex.inputs["Vector"])
+    if bsdf:
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    slots = ob.material_slots
+    if not slots:
+        ob.data.materials.append(mat)
+    else:
+        i = slot_index if slot_index is not None and 0 <= slot_index < len(slots) else 0
+        slots[i].material = mat
+    return mat.name
+
+
+def _move_to(names, loc):
+    objs = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
+    if not objs:
+        return
+    bpy.context.view_layer.update()
+    b = jobs._world_bounds(objs)
+    if b is None:
+        return
+    lo, hi = b
+    shift = Vector(((loc.x - (lo.x + hi.x) / 2), (loc.y - (lo.y + hi.y) / 2), loc.z - lo.z))
+    for o in objs:
+        if o.parent not in objs:
+            o.location += shift
+
+
+def place(item, target=None, location=None, face_index=-1):
+    """Bring a gallery item into the scene. target: object name or None; location: world point or None (beside the
+    scene). Returns a short result dict. One undo step."""
+    k, mode, f = item["kind"], item["mode"], item["file"]
+    ob = bpy.data.objects.get(target) if target else None
+    if target and ob is None:
+        raise KeyError(f"no object named {target!r}")
+    from . import safety
+    safety.checkpoint(f"Before ImagineArt place {item['label']}")
+    if k == "environment":
+        return {"did": "world", "made": jobs._set_world_hdri(f)}
+    if k in ("image", "video") and ob is not None and ob.type == 'MESH':
+        slot = None
+        if face_index >= 0 and face_index < len(ob.data.polygons):
+            slot = ob.data.polygons[face_index].material_index
+        return {"did": "texture", "object": ob.name, "material": _apply_texture(ob, f, k == "video", slot, item["label"])}
+    names = jobs.import_media([f], mode, item["label"], item["id"][-6:], place=location is None and ob is None)
+    objs = [n for n in names if ":" not in n]
+    if location is None and ob is not None:
+        bpy.context.view_layer.update()
+        b = jobs._world_bounds([ob])
+        location = Vector((((b[0].x + b[1].x) / 2), (b[0].y + b[1].y) / 2, b[1].z)) if b else ob.location
+    if location is not None:
+        _move_to(objs, Vector(location))
+    for o in bpy.context.selected_objects:
+        o.select_set(False)
+    for n in objs:
+        bpy.data.objects[n].select_set(True)
+    if objs:
+        bpy.context.view_layer.objects.active = bpy.data.objects[objs[0]]
+    return {"did": "placed", "objects": objs}
+
+
+def find_item(item_id):
+    return next((i for i in jobs.gallery_items() if i["id"] == item_id), None)
+
+
+# ---------------- interaction ----------------
+def _region(area):
+    return next(r for r in area.regions if r.type == 'WINDOW')
+
+
+def _finish(area_ptr, item, mode, mx, my):
+    """Runs from a timer after the press ends (scene changes are safe there)."""
+    area = next((a for w in bpy.context.window_manager.windows for a in w.screen.areas if a.as_pointer() == area_ptr), None)
+    if area is None:
+        return None
+    region = _region(area)
+    win = next(w for w in bpy.context.window_manager.windows if area in w.screen.areas[:])
+    try:
+        with bpy.context.temp_override(window=win, area=area, region=region):
+            if mode == "drop":
+                ob, loc, nor, idx = _ray(bpy.context, region, area.spaces[0].region_3d, mx, my)
+                r = place(item, ob.name if ob else None, loc, idx)
+            else:
+                r = place(item, None, None, -1)
+            from . import safety
+            safety.checkpoint(f"ImagineArt: {item['label']}")
+        from . import safety
+        safety.log("gallery", "edit", True, f"{item['label']}: {r['did']}", "user")
+        link.event("placed", item=item["id"], label=item["label"], by="user", **r)
+        flash({"world": "World set", "texture": f"Textured {r.get('object', '')}"}.get(r["did"], "Added to the scene"))
+    except Exception as e:
+        flash(f"Could not place it: {e}"[:90])
+    redraw_all()
+    return None
+
+
+class IAB_OT_gallery_scroll(bpy.types.Operator):
+    bl_idname = "iab.gallery_scroll"
+    bl_label = "Scroll generations"
+    bl_options = {'INTERNAL'}
+    delta: bpy.props.FloatProperty(default=0.0)
+
+    def invoke(self, context, event):
+        if event.type == 'TRACKPADPAN':
+            G["scroll"] = max(0.0, G["scroll"] + (event.mouse_y - event.mouse_prev_y) * 1.5)
+        else:
+            G["scroll"] = max(0.0, G["scroll"] + self.delta * 60 * _scale())
+        redraw_all()
+        return {'FINISHED'}
+
+
+class IAB_OT_gallery_toggle(bpy.types.Operator):
+    """Open or close the generations gallery in the 3D viewport"""
+    bl_idname = "iab.gallery_toggle"
+    bl_label = "Generations gallery"
+
+    def execute(self, context):
+        G["open"] = not G["open"]
+        if G["open"]:
+            thumbs.request(jobs.gallery_items())
+        redraw_all()
+        return {'FINISHED'}
+
+
+class IAB_GT_gallery_hit(bpy.types.Gizmo):
+    """Invisible gizmo over the drawn gallery: hover, clicks and drags (the gizmo's own modal, B-19)."""
+    bl_idname = "IAB_GT_gallery_hit"
+
+    def draw(self, context):
+        pass
+
+    def test_select(self, context, location):
+        if not _enabled() or context.area is None:
+            return -1
+        name = hit(context.area, location[0], location[1])
+        if name != G["hover"]:
+            G["hover"] = name
+            context.area.tag_redraw()
+        return 0 if name else -1
+
+    def invoke(self, context, event):
+        area = context.area
+        region = _region(area)
+        px, py = event.mouse_x - region.x, event.mouse_y - region.y
+        name = hit(area, px, py)
+        self.area, self.region, self.rv3d = area, region, area.spaces[0].region_3d
+        self.start, self.scroll0 = (px, py), G["scroll"]
+        self.item, self.action = tile_item(area, name), None
+        if name == "pill":
+            self.action = "toggle"
+        elif name == "close":
+            self.action = "close"
+        elif name and name.startswith("filter:"):
+            self.action = name
+        G["drag"] = {"item": self.item or {}, "moving": False, "mouse": (px, py), "area": area.as_pointer()}
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event, tweak):
+        d = G["drag"]
+        if d is None:
+            return {'CANCELLED'}
+        if event.type == 'ESC':
+            return {'CANCELLED'}
+        px, py = event.mouse_x - self.region.x, event.mouse_y - self.region.y
+        d["mouse"] = (px, py)
+        moved = math.hypot(px - self.start[0], py - self.start[1]) > 6 * _scale()
+        if self.item is None:
+            if moved and self.action is None:  # dragging the grid background scrolls it
+                G["scroll"] = max(0.0, self.scroll0 + (py - self.start[1]))
+        else:
+            d["moving"] = d["moving"] or moved
+            if d["moving"]:
+                inside = 0 <= px <= self.region.width and 0 <= py <= self.region.height
+                if inside and hit(self.area, px, py) is None:
+                    ob, loc, nor, idx = _ray(context, self.region, self.rv3d, px, py)
+                    d["target_obj"] = ob.name if ob else None
+                    d["target_text"], d["target_ok"] = describe(self.item, ob)
+                else:
+                    d["target_obj"], d["target_text"], d["target_ok"] = None, "Release outside the gallery", False
+        self.area.tag_redraw()
+        return {'RUNNING_MODAL'}
+
+    def exit(self, context, cancel):
+        d, G["drag"] = G["drag"], None
+        redraw_all()
+        if cancel or d is None:
+            return
+        px, py = d["mouse"]
+        if self.action == "toggle":
+            G["open"] = not G["open"]
+            if G["open"]:
+                thumbs.request(jobs.gallery_items())
+        elif self.action == "close":
+            G["open"] = False
+        elif self.action and self.action.startswith("filter:"):
+            G["filter"], G["scroll"] = self.action[7:], 0.0
+        elif self.item is not None:
+            ap, item = self.area.as_pointer(), self.item
+            if d["moving"]:
+                inside = 0 <= px <= self.region.width and 0 <= py <= self.region.height
+                if inside and hit(self.area, px, py) is None:
+                    bpy.app.timers.register(lambda: _finish(ap, item, "drop", px, py), first_interval=0.01)
+            else:
+                last, t = G["last_click"]
+                G["last_click"] = (item["id"], time.time())
+                if last == item["id"] and time.time() - t < 0.45:
+                    G["last_click"] = (None, 0.0)
+                    bpy.app.timers.register(lambda: _finish(ap, item, "add", 0, 0), first_interval=0.01)
+                else:
+                    flash("Drag it into the scene, or double-click to add it")
+
+
+class IAB_GGT_gallery(bpy.types.GizmoGroup):
+    bl_idname = "IAB_GGT_gallery"
+    bl_label = "ImagineArt generations"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'WINDOW'
+    bl_options = {'PERSISTENT', 'SHOW_MODAL_ALL'}
+
+    @classmethod
+    def poll(cls, context):
+        return _enabled()
+
+    @classmethod
+    def setup_keymap(cls, keyconfig):
+        # Add-on gizmos fall back to an empty keymap (B-14): wire the press and the wheel ourselves.
+        km = keyconfig.keymaps.new(name="ImagineArt Generations", space_type='EMPTY', region_type='WINDOW')
+        km.keymap_items.new("gizmogroup.gizmo_tweak", 'LEFTMOUSE', 'PRESS', any=True)
+        km.keymap_items.new("iab.gallery_scroll", 'WHEELUPMOUSE', 'PRESS').properties.delta = -1.0
+        km.keymap_items.new("iab.gallery_scroll", 'WHEELDOWNMOUSE', 'PRESS').properties.delta = 1.0
+        km.keymap_items.new("iab.gallery_scroll", 'TRACKPADPAN', 'ANY')
+        return km
+
+    def setup(self, context):
+        self.gizmos.new(IAB_GT_gallery_hit.bl_idname)
+
+
+def _tick():
+    """Keep spinners moving and pick up new previews while the gallery is visible."""
+    if G["open"] or any(j.get("status") not in ("done", "failed", "import failed") for j in jobs.jobs.values()):
+        redraw_all()
+    return 0.25
+
+
+def _menu(self, context):
+    self.layout.operator("iab.gallery_toggle", text="ImagineArt Generations")
+
+
+CLASSES = (IAB_OT_gallery_scroll, IAB_OT_gallery_toggle, IAB_GT_gallery_hit, IAB_GGT_gallery)
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    _handles.append((bpy.types.SpaceView3D.draw_handler_add(draw, (), 'WINDOW', 'POST_PIXEL'), 'WINDOW'))
+    _handles.append((bpy.types.SpaceView3D.draw_handler_add(draw_view, (), 'WINDOW', 'POST_VIEW'), 'WINDOW'))
+    bpy.types.VIEW3D_MT_view.append(_menu)
+    if not bpy.app.background:
+        bpy.app.timers.register(_tick, first_interval=0.5, persistent=True)
+
+
+def unregister():
+    if bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.unregister(_tick)
+    bpy.types.VIEW3D_MT_view.remove(_menu)
+    while _handles:
+        h, rt = _handles.pop()
+        bpy.types.SpaceView3D.draw_handler_remove(h, rt)
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)
+    _tex.clear()

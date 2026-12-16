@@ -1,6 +1,20 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.5.0. The AI model lives in the user's own app (Claude, ChatGPT or any MCP client) and
+**Status 2026-12-16:** v0.6.0 adds the **Generations gallery** (`docs/gallery_v0.6.0.png`):
+- **Opening it:** a "Generations" button at the bottom right of every 3D viewport opens a drawer with everything
+  generated, whether by you or an agent. It shows thumbnails newest first, with running jobs on top, filter chips
+  (Images, Video, 3D, Worlds), each item's kind, and who made it.
+- **Drag a tile onto an object:** an image or video becomes its texture, on the material slot under the cursor.
+  A 3D model stands on top of the object.
+- **Drop it on empty space:** it lands on the floor there. An environment sets the world wherever you drop it.
+- **Double-click a tile:** adds it beside the scene. Every drop is one undo step.
+- **Previews** are made by a separate background Blender, so your session never stalls and your file gets no
+  extra data. 3D models get a quick Workbench render; videos use a frame a third of the way in.
+- **Agents do the same:** `gallery` and `place_item` commands (MCP tools `blender_live_gallery` and
+  `blender_live_place`), plus `import_file` for results from anywhere, such as an ImagineArt URL.
+- **Fixed:** undo checkpoints were never saved (`bpy.ed` does not exist; the call is `bpy.ops.ed.undo_push`, B-20).
+
+**Earlier, v0.5.0:** The AI model lives in the user's own app (Claude, ChatGPT or any MCP client) and
 drives Blender through tool calls. The plugin has no prompt box and no model of its own.
 - **Two-way link** (protocol 3):
   - Agent to Blender: commands (scene, objects, screenshots, import, Python, generate, save).
@@ -82,6 +96,9 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16: a generations gallery in the viewport with drag and drop. Owner: "there should be a panel or
+  onscreen something with your generations in a beautiful ui ... u can just drag them to the scene if u want or
+  drag it to the object".
 - 2026-12-16: no model inside the plugin. Owner: "we'll just have claude direct and do everything", "claude or any
   mcp will run it so it probably needs a 2 way communication thing", "it can be claude, gpt or any other llm",
   "dont need prompt box anymore - the llm directs and gives the calls for it". So the bridge carries events back to

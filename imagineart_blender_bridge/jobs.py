@@ -211,6 +211,14 @@ def _worker(job, feature, pending_args, key, base):
                 ext = ext_default
             name = f"{feature['id'].replace('.', '_')}_{job['id']}_{n}{ext}"
             job["files"].append(download(u, os.path.join(job["outdir"], feature["group"], name)))
+        tp = feature["output"].get("thumb")
+        tu = _get(out, tp) if tp else None
+        if isinstance(tu, str) and tu.startswith("http"):
+            try:
+                ext = os.path.splitext(tu.split("?")[0])[1] or ".png"
+                job["thumb"] = download(tu, os.path.join(job["outdir"], feature["group"], "_thumbs", f"{job['id']}{ext}"))
+            except Exception:
+                pass  # a missing preview never fails the job
         phase(job, "downloaded")
         if out.get("seed") is not None:
             job["seed"] = out.get("seed")
@@ -287,34 +295,97 @@ def place_beside_scene(names, gap=0.5):
         o.location.z += shift[2]
 
 
-def _import(job):
-    feature = catalog.get(job["feature"])
-    mode = feature.get("import", "file")
+KIND = {"model": "model", "image_plane": "image", "video_plane": "video", "hdri": "environment", "file": "file"}
+MODEL_EXT = {".glb", ".gltf", ".fbx", ".obj", ".stl", ".ply", ".usd", ".usda", ".usdc", ".usdz", ".blend"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
+VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
+HDRI_EXT = {".hdr", ".exr"}
+
+
+def mode_for(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in MODEL_EXT:
+        return "model"
+    if ext in IMAGE_EXT:
+        return "image_plane"
+    if ext in VIDEO_EXT:
+        return "video_plane"
+    if ext in HDRI_EXT:
+        return "hdri"
+    return "file"
+
+
+def import_media(files, mode, label, tag, place=True):
+    """Main thread: bring files into the scene. Returns the created object names (and world:/image: notes)."""
     out = []
-    try:
-        bpy.ed.undo_push(message=f"Before ImagineArt {job['label']}")
-    except Exception:
-        pass
-    for f in job["files"]:
-        if mode == "model":
+    from . import safety
+    safety.checkpoint(f"Before ImagineArt {label}")
+    for f in files:
+        m = mode if mode != "auto" else mode_for(f)
+        if m == "model":
             from . import commands
-            r = commands.import_asset({"file": f, "collection": f"ImagineArt {job['label']} {job['id'][-6:]}"})
+            r = commands.import_asset({"file": f, "collection": f"ImagineArt {label} {tag}"})
             out += r["objects"]
-        elif mode in ("image_plane", "video_plane"):
+        elif m in ("image_plane", "video_plane"):
             if bpy.app.background:
                 bpy.data.images.load(f, check_existing=True)
                 out.append(f"image:{os.path.basename(f)}")
             else:
-                out += _import_plane(f, "ImagineArt images" if mode == "image_plane" else "ImagineArt videos")
-        elif mode == "hdri":
+                out += _import_plane(f, "ImagineArt images" if m == "image_plane" else "ImagineArt videos")
+        elif m == "hdri":
             out += _set_world_hdri(f)
         else:
             out.append(f"file:{f}")
-    objs = [n for n in out if ":" not in n]
+    if place:
+        try:
+            place_beside_scene([n for n in out if ":" not in n])
+        except Exception:
+            pass  # placement is a nicety; never fail the import over it
+    return out
+
+
+def _import(job):
+    feature = catalog.get(job["feature"])
+    return import_media(job["files"], feature.get("import", "file"), job["label"], job["id"][-6:])
+
+
+def add_item(files, mode, label, source="", origin="agent", imported=None, thumb=None):
+    """Record a finished result that did not come from a local job (e.g. imported from an ImagineArt URL) so it
+    shows in the gallery."""
+    jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    m = mode if mode != "auto" else mode_for(files[0])
+    group = {"model": "model3d", "image_plane": "image", "video_plane": "video", "hdri": "environment"}.get(m, "tools")
+    jobs[jid] = {"id": jid, "feature": "", "label": label, "group": group, "endpoint": source, "prompt": "",
+                 "inputs": [], "status": "done", "origin": origin, "created": time.time(), "finished": time.time(),
+                 "files": list(files), "imported": imported or [], "outdir": os.path.dirname(files[0]), "error": None,
+                 "mode": m, "thumb": thumb}
+    _save_history()
+    return jid
+
+
+def item_mode(job):
+    if job.get("mode"):
+        return job["mode"]
     try:
-        place_beside_scene(objs)
-    except Exception:
-        pass  # placement is a nicety; never fail the import over it
+        return catalog.get(job["feature"]).get("import", "file")
+    except KeyError:
+        return mode_for(job["files"][0]) if job.get("files") else "file"
+
+
+def gallery_items():
+    """Finished results, newest first: {id, label, kind, mode, file, thumb_src, origin, prompt, created}."""
+    out = []
+    for j in reversed(list(jobs.values())):
+        if j.get("status") != "done" or not j.get("files"):
+            continue
+        f = j["files"][0]
+        if not os.path.isfile(f):
+            continue
+        m = item_mode(j)
+        thumb_src = j.get("thumb") if j.get("thumb") and os.path.isfile(j["thumb"]) else None
+        out.append({"id": j["id"], "label": j.get("label", ""), "kind": KIND.get(m, "file"), "mode": m, "file": f,
+                    "thumb_src": thumb_src, "origin": j.get("origin", ""), "prompt": j.get("prompt", ""),
+                    "created": j.get("created")})
     return out
 
 

@@ -301,7 +301,47 @@ def job_status(args):
     return {"jobs": [jobs.public(j) for j in list(jobs.jobs.values())[-10:]]}
 
 
+def import_file(args):
+    """args: {file, as?: auto|model|image_plane|video_plane|hdri|file, label?, source?}: import and add to the gallery."""
+    from . import jobs
+    f = args["file"]
+    if not os.path.isabs(f) or not os.path.isfile(f):
+        raise FileNotFoundError(f"not an existing absolute path: {f}")
+    mode = args.get("as") or "auto"
+    label = args.get("label") or os.path.basename(f)
+    imported = jobs.import_media([f], mode, label, "url")
+    jid = jobs.add_item([f], mode, label, source=args.get("source", ""), imported=imported)
+    return {"item": jid, "imported": imported, "mode": jobs.item_mode(jobs.jobs[jid])}
+
+
+def gallery(args):
+    """args: {kind?: image|video|model|environment, limit?}: the generations gallery, newest first."""
+    from . import jobs
+    its = jobs.gallery_items()
+    if args.get("kind"):
+        its = [i for i in its if i["kind"] == args["kind"]]
+    lim = int(args.get("limit") or 50)
+    return {"items": [{k: i[k] for k in ("id", "label", "kind", "file", "origin", "prompt", "created")} for i in its[:lim]],
+            "total": len(its)}
+
+
+def place_item(args):
+    """args: {item, target?: object name, location?: [x, y, z]}: what dropping a gallery tile does. An image or
+    video on a mesh becomes its texture; a model stands on the target or at the location; an environment sets the
+    world. Neither target nor location: beside the scene."""
+    from . import gallery, link as _link
+    it = gallery.find_item(args["item"])
+    if it is None:
+        raise KeyError(f"no gallery item {args['item']!r}")
+    r = gallery.place(it, args.get("target"), args.get("location"))
+    _link.event("placed", item=it["id"], label=it["label"], by="agent", **r)
+    return r
+
+
 COMMANDS = {
+    "gallery": (gallery, "read"),
+    "place_item": (place_item, "edit"),
+    "import_file": (import_file, "edit"),
     "list_features": (list_features, "read"),
     "generate": (generate, "spend"),
     "job_status": (job_status, "read"),
