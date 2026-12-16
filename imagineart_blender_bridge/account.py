@@ -13,7 +13,7 @@ from . import link
 
 _rid = itertools.count(1)
 state = {"status": "idle", "error": "", "signed_in": None, "orgs": [], "balance": None, "at": 0.0, "dirty": False,
-         "models": {}, "pending": {}}  # pending: rid -> op
+         "models": {}, "pending": {}, "expired": False, "costs": {}}  # pending: rid -> op
 STALE_S = 300.0
 WAIT_S = {"login": 660.0}  # the bridge answers a sign-in only when the browser part is done (10 min max)
 
@@ -52,10 +52,17 @@ def on_answer(m):
     if m.get("ok"):
         r = m.get("result") or {}
         state.update(status="ready", error="", signed_in=bool(r.get("signed_in")), orgs=r.get("orgs") or [],
-                     balance=r.get("balance"), at=time.time())
+                     balance=r.get("balance"), at=time.time(), expired=bool(r.get("expired")),
+                     costs=r.get("costs") or state["costs"])
     else:
         state.update(status="error", error=str(m.get("error") or "unknown error"), at=time.time())
     state["dirty"] = True
+
+
+def note_error(text):
+    """A job or call failed because the sign-in ended: show Sign in again (any thread)."""
+    if "sign-in expired" in str(text):
+        state.update(signed_in=False, expired=True, orgs=[], balance=None, dirty=True)
 
 
 def current():
@@ -87,6 +94,31 @@ def models(kind):
         state["models"][kind] = []  # asked once; filled by the answer
         request("models", kind=kind)
     return got or []
+
+
+def cost_of(feature, model=""):
+    """Credits the feature cost last time with this model (measured from the balance; ImagineArt publishes no
+    prices and they change), or None when it hasn't run yet. Two-step features add their steps."""
+    tools = [feature.get("tool")] + [c.get("tool") for c in feature.get("chain") or []]
+    model = model or (feature.get("defaults") or {}).get("model") or "default"
+    total = 0.0
+    for i, t in enumerate(tools):
+        c = state["costs"].get(f"{t}:{model if i == 0 else 'default'}")
+        if c is None:
+            return None
+        total += float(c)
+    return total
+
+
+def refresh_soon(delay=8.0):
+    """After a run: reload the balance and the measured costs (the bridge measures a few seconds after the result)."""
+    import bpy
+
+    def go():
+        if link.state.get("status") == "connected":
+            request("get")
+        return None
+    bpy.app.timers.register(go, first_interval=delay)
 
 
 def balance_text():

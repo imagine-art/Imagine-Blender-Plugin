@@ -36,8 +36,9 @@ def connect():
 def _agent_toggled(self, context):
     if self.agent_enabled:
         connect()
-    else:
+    elif not link.state["for_user"]:
         link.disconnect()
+    # else: stay connected for the panel (account, generating); AI-app commands are refused (safety.handle)
 
 
 # Numbers keep saved settings meaningful: 0 was "Ask me each time" (removed 2026-12-16; reads as "" = Allow).
@@ -209,33 +210,55 @@ class IAB_OT_generate(bpy.types.Operator):
         s = context.scene.iab
         try:
             f = catalog.get(s.feature)
-            knobs = f.get("knobs", {})
-            params = {}
-            for k, prop in (("aspect", "aspect"), ("duration", "duration"), ("negative", "negative")):
-                v = getattr(s, prop).strip()
-                if k in ("aspect", "duration") and f.get(k + "_values"):
-                    v = getattr(s, k + "_e")
-                    v = "" if v == "_" else v
-                if k in knobs and v:
-                    params[knobs[k]] = int(v) if v.isdigit() and k == "duration" else v
-            if "seed" in knobs and s.seed >= 0:
-                params[knobs["seed"]] = s.seed
-            if s.extra.strip():
-                params.update(json.loads(s.extra))
-            if f.get("model_kind") and s.ia_model:
-                params["model"] = s.ia_model
-            files = [bpy.path.abspath(s.image_file)] if s.source == "file" and s.image_file else []
-            src = s.source if s.source in ("viewport", "camera") else None
-            mode = f.get("import")
-            place = ({"tile": s.tile_m} if mode == "material" else {"height": s.height_m} if mode == "cutout"
-                     else {"distance": s.distance_m} if mode == "backdrop" else None)
-            jid = jobs.start(s.feature, s.prompt.strip(), files, src, params, origin="user", place=place)
-            safety.log("generate", "spend", True, f"{f['label']} started", "user")
+        except KeyError as e:
+            self.report({'ERROR'}, f"ImagineArt: {e}")
+            return {'CANCELLED'}
+        if f.get("provider") == "imagineart" and link.state["status"] != "connected":
+            def go(err):  # connected (or not) a moment later: start it then
+                if err:
+                    gallery.flash(f"ImagineArt: {err}"[:90])
+                    return
+                try:
+                    _launch(bpy.context.scene.iab, f)
+                except (ProviderError, ValueError, KeyError, OSError, RuntimeError) as e:
+                    gallery.flash(f"ImagineArt: {e}"[:90])
+            link.connect_then(go)
+            self.report({'INFO'}, "ImagineArt: connecting, the generation starts in a moment")
+            return {'FINISHED'}
+        try:
+            jid = _launch(s, f)
             self.report({'INFO'}, f"ImagineArt: {f['label']} started ({jid})")
         except (ProviderError, ValueError, KeyError, OSError, RuntimeError) as e:
             self.report({'ERROR'}, f"ImagineArt: {e}")
             return {'CANCELLED'}
         return {'FINISHED'}
+
+
+def _launch(s, f):
+    """Start the sidebar's generation from the scene's settings. Returns the job id."""
+    knobs = f.get("knobs", {})
+    params = {}
+    for k, prop in (("aspect", "aspect"), ("duration", "duration"), ("negative", "negative")):
+        v = getattr(s, prop).strip()
+        if k in ("aspect", "duration") and f.get(k + "_values"):
+            v = getattr(s, k + "_e")
+            v = "" if v == "_" else v
+        if k in knobs and v:
+            params[knobs[k]] = int(v) if v.isdigit() and k == "duration" else v
+    if "seed" in knobs and s.seed >= 0:
+        params[knobs["seed"]] = s.seed
+    if s.extra.strip():
+        params.update(json.loads(s.extra))
+    if f.get("model_kind") and s.ia_model:
+        params["model"] = s.ia_model
+    files = [bpy.path.abspath(s.image_file)] if s.source == "file" and s.image_file else []
+    src = s.source if s.source in ("viewport", "camera") else None
+    mode = f.get("import")
+    place = ({"tile": s.tile_m} if mode == "material" else {"height": s.height_m} if mode == "cutout"
+             else {"distance": s.distance_m} if mode == "backdrop" else None)
+    jid = jobs.start(s.feature, s.prompt.strip(), files, src, params, origin="user", place=place)
+    safety.log("generate", "spend", True, f"{f['label']} started", "user")
+    return jid
 
 
 class IAB_OT_cancel_job(bpy.types.Operator):
@@ -410,11 +433,18 @@ class IAB_OT_sign_in(bpy.types.Operator):
     bl_idname = "iab.sign_in"
     bl_label = "Sign in to ImagineArt"
     bl_options = {'INTERNAL'}
+    connect_only: bpy.props.BoolProperty(default=False, options={'SKIP_SAVE'})
 
     def execute(self, context):
-        if not account.request("login"):
-            self.report({'WARNING'}, "ImagineArt: connect first")
-            return {'CANCELLED'}
+        if self.connect_only:  # signed in before: just connect and load the account
+            link.connect(for_user=True)
+            return {'FINISHED'}
+        if link.state["status"] == "connected":
+            account.request("login")
+        else:
+            account.state.update(status="signing_in", at=__import__("time").time(), dirty=True)
+            link.connect_then(lambda err: account.request("login") if not err else
+                              account.state.update(status="error", error=err, dirty=True))
         self.report({'INFO'}, "ImagineArt: finish signing in in your browser")
         return {'FINISHED'}
 
@@ -456,8 +486,18 @@ class IAB_PT_account(_Base, bpy.types.Panel):
     def draw(self, context):
         col = self.layout.column()
         a = account.state
-        if link.state["status"] != "connected":
-            col.label(text="Turn on AI apps above to sign in", icon='INFO')
+        if link.state["status"] != "connected" and a["status"] != "signing_in":
+            if link.install_info() is None:
+                col.label(text="Set up the ImagineArt connection", icon='INFO')
+                col.popover("IAB_PT_setup_pop", text="How to set it up", icon='HELP')
+                return
+            if link.state["want"]:
+                col.label(text="Connecting...", icon='SORTTIME')
+                return
+            r = col.row()
+            r.scale_y = 1.3
+            r.operator("iab.sign_in", text="Sign in to ImagineArt" if not _was_signed_in() else "Show my account",
+                       icon='USER').connect_only = _was_signed_in()
             return
         account.maybe_refresh()
         if a["status"] == "signing_in":
@@ -474,9 +514,11 @@ class IAB_PT_account(_Base, bpy.types.Panel):
                 col.operator("iab.account_refresh", text="Retry", icon='FILE_REFRESH')
             return
         if not a["signed_in"]:
+            if a.get("expired"):
+                col.label(text="Your sign-in expired", icon='ERROR')
             r = col.row()
             r.scale_y = 1.3
-            r.operator("iab.sign_in", icon='USER')
+            r.operator("iab.sign_in", text="Sign in again" if a.get("expired") else "Sign in to ImagineArt", icon='USER')
             if a["status"] == "error":
                 _wrap(col, a["error"], 36, 2)
             return
@@ -515,12 +557,103 @@ class IAB_OT_copy_snippet(bpy.types.Operator):
         return {'FINISHED'}
 
 
+_setup = {"proc": None, "status": "", "log": ""}
+SETUP_PACKAGE = "imagineart-blender-mcp"
+
+
+def _setup_poll():
+    p = _setup["proc"]
+    if p is None:
+        return None
+    if p.poll() is None:
+        return 0.5
+    _setup["proc"] = None
+    _setup["status"] = "done" if p.returncode == 0 else "failed"
+    if p.returncode == 0:
+        connect_soon = link.install_info()
+        if connect_soon:
+            link.connect(for_user=True)
+            _start_pump()
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            a.tag_redraw()
+    return None
+
+
+class IAB_OT_run_setup(bpy.types.Operator):
+    """Install the ImagineArt connection and add it to the AI apps on this computer (Claude, Cursor, Codex...).
+    Runs the same setup command as a terminal would; needs Node.js"""
+    bl_idname = "iab.run_setup"
+    bl_label = "Set it up for me"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        import subprocess
+        from . import platform_util
+        if _setup["proc"] is not None:
+            return {'CANCELLED'}
+        cmd = os.environ.get("IAB_SETUP_CMD")  # tests: a stand-in command
+        if cmd:
+            import shlex
+            argv = shlex.split(cmd, posix=os.name != "nt")
+        else:
+            npx = platform_util.find_tool("npx")
+            if not npx:
+                self.report({'WARNING'}, "ImagineArt: Node.js is needed first (free): nodejs.org")
+                return {'CANCELLED'}
+            argv = [npx, "-y", SETUP_PACKAGE + "@latest", "setup", "--yes"]
+        os.makedirs(link.state_dir(), exist_ok=True)
+        _setup["log"] = os.path.join(link.state_dir(), "setup.log")
+        env = dict(os.environ)
+        env["PATH"] = os.pathsep.join([os.path.dirname(argv[0]), env.get("PATH", "")])
+        try:
+            with open(_setup["log"], "w", encoding="utf-8") as log:
+                _setup["proc"] = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
+        except OSError as e:
+            self.report({'ERROR'}, f"ImagineArt: could not run the setup: {e}")
+            return {'CANCELLED'}
+        _setup["status"] = "running"
+        bpy.app.timers.register(_setup_poll, first_interval=0.5)
+        return {'FINISHED'}
+
+
 def _draw_setup(col):
-    col.label(text="Run once in a terminal:", icon='CONSOLE')
+    from . import platform_util
+    st = _setup["status"]
+    if st == "running":
+        col.label(text="Setting up...", icon='SORTTIME')
+    elif st == "done":
+        col.label(text="Done: restart your AI app", icon='CHECKMARK')
+    elif st == "failed":
+        col.label(text="Setup failed", icon='ERROR')
+        col.operator("iab.open_setup_log", text="Show what happened", icon='TEXT')
+    if st != "running":
+        if platform_util.find_tool("node") or os.environ.get("IAB_SETUP_CMD"):
+            r = col.row()
+            r.scale_y = 1.3
+            r.operator("iab.run_setup", icon='IMPORT')
+        else:
+            col.label(text="Needs Node.js (free)", icon='INFO')
+            col.operator("wm.url_open", text="Get Node.js", icon='URL').url = "https://nodejs.org/en/download"
+    col.separator()
+    col.label(text="Or run once in a terminal:", icon='CONSOLE')
     box = col.box()
     box.label(text=SNIPPETS["setup"])
     col.operator("iab.copy_snippet", text="Copy command", icon='COPYDOWN').kind = "setup"
     col.menu("IAB_MT_setup_more", text="Other apps", icon='DOWNARROW_HLT')
+
+
+class IAB_OT_open_setup_log(bpy.types.Operator):
+    """Open the setup's output"""
+    bl_idname = "iab.open_setup_log"
+    bl_label = "Setup log"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        from . import platform_util
+        if _setup["log"] and os.path.exists(_setup["log"]):
+            platform_util.open_path(_setup["log"])
+        return {'FINISHED'}
 
 
 class IAB_MT_setup_more(bpy.types.Menu):
@@ -560,9 +693,10 @@ def _blocker(context, f):
     inp = f.get("inputs", {})
     if f.get("provider") == "imagineart":
         if link.state["status"] != "connected":
-            return "Turn on AI apps above"
+            if link.install_info() is None:
+                return "Set up the ImagineArt connection"
         if account.state["signed_in"] is False:
-            return "Sign in to generate"
+            return "Sign-in expired: Sign in again above" if account.state.get("expired") else "Sign in to generate"
         b = account.state["balance"] or {}
         if f.get("premium") and "free" in str(b.get("plan") or "").lower():
             return "Needs a paid ImagineArt plan"
@@ -639,8 +773,17 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
         row = col.row()
         row.scale_y = 1.5
         row.enabled = not why
-        price = _price_short(f)
+        if f.get("provider") == "imagineart":
+            c = account.cost_of(f, s.ia_model)
+            price = (f"~{c:g} credits" if c else "") if c is not None else ""
+        else:
+            price = _price_short(f)
         row.operator("iab.generate", text="Generate" + (f" · {price}" if price else ""), icon='PLAY')
+        if f.get("provider") == "imagineart" and account.state.get("signed_in"):
+            c = account.cost_of(f, s.ia_model)
+            bt = account.balance_text().split(" · ")[0]
+            hint = ("Cost: from its last run" if c else "Cost: shown after its first run")
+            col.label(text=f"{hint} · {bt}" if bt else hint, icon='INFO')
 
 
 class IAB_PT_safety(_Base, bpy.types.Panel):
@@ -691,8 +834,12 @@ class IAB_PT_activity(_Base, bpy.types.Panel):
 
 CLASSES = (IAB_OT_copy_snippet, IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect,
            IAB_OT_generate, IAB_OT_cancel_job, IAB_OT_dismiss_job, IAB_OT_open_prefs,
-           IAB_OT_pick_model, IAB_OT_set_org, IAB_OT_sign_in, IAB_OT_account_refresh, IAB_MT_orgs, IAB_MT_setup_more,
+           IAB_OT_pick_model, IAB_OT_set_org, IAB_OT_sign_in, IAB_OT_account_refresh, IAB_MT_orgs, IAB_MT_setup_more, IAB_OT_run_setup, IAB_OT_open_setup_log,
            IAB_PT_setup_pop, IAB_PT_main, IAB_PT_account, IAB_PT_generate, IAB_PT_safety, IAB_PT_settings, IAB_PT_activity)
+
+
+def _was_signed_in():
+    return os.path.exists(os.path.join(link.state_dir(), "imagineart_auth.json"))
 
 
 def _auto():
@@ -700,6 +847,9 @@ def _auto():
         p = link.prefs()
         if p.auto_connect and p.agent_enabled:
             connect()
+        elif _was_signed_in() and link.install_info() and getattr(bpy.app, "online_access", True):
+            link.connect(for_user=True)  # show the account and credits without an AI app
+            _start_pump()
     except Exception:
         pass
     return None

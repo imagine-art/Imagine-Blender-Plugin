@@ -31,3 +31,25 @@ def reveal(path):
         return True
     except Exception:
         return False
+
+
+def find_tool(name):
+    """node / npx: on PATH, or where installers put them (apps started from the Dock or Finder get a short PATH)."""
+    import shutil
+    exe = name + (".cmd" if os.name == "nt" and name == "npx" else ".exe" if os.name == "nt" else "")
+    found = shutil.which(exe)
+    if found:
+        return found
+    home = os.path.expanduser("~")
+    places = (["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", os.path.join(home, ".volta", "bin")]
+              if os.name != "nt" else [os.path.join(os.environ.get("ProgramFiles", "C:\\Program Files"), "nodejs"),
+                                       os.path.join(os.environ.get("APPDATA", ""), "npm")])
+    nvm = os.path.join(home, ".nvm", "versions", "node")
+    if os.path.isdir(nvm):
+        places += [os.path.join(nvm, v, "bin") for v in sorted(os.listdir(nvm), reverse=True)]
+    for d in places:
+        f = os.path.join(d, exe)
+        if os.path.isfile(f):
+            return f
+    return None
+

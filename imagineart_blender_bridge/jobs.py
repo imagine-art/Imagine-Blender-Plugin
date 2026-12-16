@@ -165,7 +165,7 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
     on_ia = is_imagineart(feature)
     if on_ia:
         if link.state.get("status") != "connected":
-            raise ProviderError("ImagineArt generation goes through the bridge: connect first (ImagineArt panel)")
+            raise ProviderError("not connected to ImagineArt yet: press Generate again in a moment")
     elif not key:
         raise ProviderError("no fal key: add it in ImagineArt > Settings")
     # validate first (cheap, no capture or export yet)
@@ -278,6 +278,8 @@ def _fail(job, e):
     else:
         job["error"] = f"{type(e).__name__}: {e}"
         phase(job, "failed")
+        from . import account
+        account.note_error(job["error"])
 
 
 _STATUS_TEXT = {"queued": "Starting", "submitting": "Starting", "uploading": "Uploading input", "resumed": "Generating",
@@ -697,6 +699,9 @@ def pump():
             try:
                 job["imported"] = _import(job)
                 phase(job, "done")
+                if job.get("service") == "ImagineArt":
+                    from . import account
+                    account.refresh_soon()
             except Exception as e:
                 job["status"] = "import failed"
                 job["error"] = f"{type(e).__name__}: {e}"

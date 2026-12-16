@@ -91,6 +91,10 @@ def handle(m):
             link.send({"id": m["id"], "ok": True, "result": res})
         else:
             link.send({"id": m["id"], "ok": False, **res})
+    if not link.agents_allowed():  # connected only for the panel's own use (sign-in, generating by hand)
+        reply(False, {"error": "AI apps are turned off in this Blender: turn on \"Let AI apps use Blender\" (N panel > ImagineArt)"})
+        log(m.get("cmd"), "?", False, "AI apps off", "mcp")
+        return
     submit(m.get("cmd"), m.get("args") or {}, reply, "mcp")
 
 

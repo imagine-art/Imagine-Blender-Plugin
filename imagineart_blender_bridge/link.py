@@ -4,6 +4,9 @@
 TCP, newline-delimited JSON. The first line is a hello with the token from <state>/token. A socket thread only reads
 and queues; every command runs on Blender's main thread from the `pump` timer (bpy is not thread safe).
 Connect means "stay connected": a watch timer retries every RETRY_S until the user presses Disconnect.
+Two reasons to connect: AI apps (the "Let AI apps use Blender" toggle) and the panel's own use (sign-in, the
+account, generating from the sidebar). With only the second, commands from AI apps are refused (safety.handle).
+When nothing answers, the plugin starts the bridge itself from <state>/install.json (written by the MCP).
 """
 import json
 import os
@@ -21,6 +24,7 @@ PACKAGE = __package__
 
 inbox = queue.Queue()
 state = {"sock": None, "thread": None, "status": "disconnected", "error": "", "stop": False, "want": False,
+         "for_user": False, "refused": False, "service_started": 0.0,
          "bridge_protocol": None, "agent": {"active": False, "name": ""}}
 _lock = threading.Lock()
 
@@ -74,7 +78,12 @@ def send(obj):
 
 def _reader(port, token, info):
     try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        except ConnectionRefusedError:
+            state["refused"] = True  # nothing listening: the main thread may start the bridge (_watch)
+            raise
+        state["refused"] = False
         s.settimeout(None)
         with _lock:
             state["sock"] = s
@@ -132,15 +141,16 @@ def _reader(port, token, info):
 def _start():
     if state["sock"]:
         return "already connected"
-    if not getattr(prefs(), "agent_enabled", False):
-        state["error"] = "Agent connections are off (ImagineArt > Agent > Allow agent connections)"
+    if not getattr(prefs(), "agent_enabled", False) and not state["for_user"]:
+        state["error"] = "AI apps are off (ImagineArt > Let AI apps use Blender)"
         return state["error"]
     if not getattr(bpy.app, "online_access", True):
         state["error"] = "Allow Online Access is off (Preferences > System > Network). The link is 127.0.0.1 only."
         return state["error"]
     tok_file = os.path.join(state_dir(), "token")
     if not os.path.exists(tok_file):
-        state["error"] = "Bridge not running yet: start it from your AI tool (blender_status), then connect"
+        msg = start_service()
+        state["error"] = msg if msg != "starting" else "Starting the ImagineArt connection..."
         return state["error"]
     with open(tok_file) as f:
         token = f.read().strip()
@@ -157,20 +167,82 @@ def _watch():
         return None
     t = state["thread"]
     if state["sock"] is None and not (t and t.is_alive()):
+        if state["refused"]:
+            start_service()
         _start()
     return RETRY_S
 
 
-def connect():
+def install_info():
+    """{node, cli, version} the MCP left in <state>/install.json, or None (never installed on this computer)."""
+    try:
+        with open(os.path.join(state_dir(), "install.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if d.get("node") and d.get("cli") and os.path.exists(d["node"]) and os.path.exists(d["cli"]) else None
+    except (OSError, ValueError):
+        return None
+
+
+def start_service():
+    """Start the bridge in the background (the same one AI apps start), at most every 20 s. 'starting' or why not."""
+    import subprocess
+    import time as _t
+    if _t.time() - state["service_started"] < 20:
+        return "starting"
+    info = install_info()
+    if info is None:
+        return "The ImagineArt connection isn't installed: Set up an AI app (the setup command installs it)"
+    env = dict(os.environ)
+    env.setdefault("IAB_STATE_DIR", state_dir())
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env,
+          "close_fds": True}
+    if os.name == "nt":
+        kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    try:
+        subprocess.Popen([info["node"], info["cli"], "bridge"], **kw)
+    except OSError as e:
+        return f"Could not start the ImagineArt connection: {e}"
+    state["service_started"] = _t.time()
+    state["refused"] = False
+    return "starting"
+
+
+def connect(for_user=False):
+    """for_user: the panel needs the account or a generation (works with AI apps off)."""
     state["want"] = True
+    state["for_user"] = state["for_user"] or for_user
     msg = _start()
     if not bpy.app.timers.is_registered(_watch):
         bpy.app.timers.register(_watch, first_interval=RETRY_S, persistent=True)
     return msg
 
 
+def connect_then(fn, timeout=25.0):
+    """Main thread: connect for the panel, then run fn() once connected (or fn(error) after timeout)."""
+    import time as _t
+    connect(for_user=True)
+    t0 = _t.time()
+
+    def tick():
+        if state["status"] == "connected":
+            fn(None)
+            return None
+        if _t.time() - t0 > timeout:
+            fn(state["error"] or "could not reach the ImagineArt connection")
+            return None
+        return 0.25
+    bpy.app.timers.register(tick, first_interval=0.1)
+
+
+def agents_allowed():
+    return bool(getattr(prefs(), "agent_enabled", False))
+
+
 def disconnect():
     state["want"] = False
+    state["for_user"] = False
     state["stop"] = True
     state["status"] = "disconnected"
     with _lock:
