@@ -1,6 +1,9 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.10.0 (with MCP 0.10.0, protocol 6). One plugin for macOS, Windows and Linux.
+<img src="docs/logo_256.png" width="128" alt="ImagineArt for Blender logo">
+
+
+**Status 2026-12-16:** v0.10.1 (with MCP 0.10.1, protocol 6). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
 - **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
   - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
   - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
@@ -149,6 +152,9 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16: the logo is a chrome sparkle inside Blender-style rotate-gizmo rings, modelled and rendered in Blender
+  (option G). Owner: "something shiny and something that looks like its made for blender", then "G works". It uses
+  no Blender trademark artwork. Source: the private workspace's `dev/logo/render_logos.py`.
 - 2026-12-16: scene pieces and sound on ImagineArt. Owner: "texture and material maker, skydrop and backdrop, cutouts
   and backdrops and sound too". Roughness and bump are guessed from the texture's tones (neutral, cheap); real PBR
   maps would need a model that makes them.

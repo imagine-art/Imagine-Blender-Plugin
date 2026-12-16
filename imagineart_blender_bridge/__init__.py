@@ -14,6 +14,7 @@ import os
 import textwrap
 
 import bpy
+import bpy.utils.previews
 
 from . import account, catalog, commands, gallery, jobs, link, safety
 from .providers import ProviderError
@@ -228,8 +229,21 @@ class _Base:
     bl_category = "ImagineArt"
 
 
+_icons = {"coll": None}
+
+
+def logo_icon():
+    """The plugin logo for panel headers (icons/logo.png), or 0 when previews are unavailable."""
+    c = _icons["coll"]
+    return c["logo"].icon_id if c and "logo" in c else 0
+
+
 class IAB_PT_main(_Base, bpy.types.Panel):
     bl_label = "ImagineArt"
+
+    def draw_header(self, context):
+        if logo_icon():
+            self.layout.label(text="", icon_value=logo_icon())
 
     def draw(self, context):
         p = link.prefs()
@@ -552,6 +566,11 @@ def _user_active(*_a):
 
 
 def register():
+    try:
+        _icons["coll"] = bpy.utils.previews.new()
+        _icons["coll"].load("logo", os.path.join(os.path.dirname(__file__), "icons", "logo.png"), 'IMAGE')
+    except Exception:
+        _icons["coll"] = None  # no icon is fine (e.g. a background Blender)
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Scene.iab = bpy.props.PointerProperty(type=IAB_State)
@@ -573,5 +592,8 @@ def unregister():
         bpy.app.handlers.depsgraph_update_post.remove(_user_active)
     gallery.unregister()
     del bpy.types.Scene.iab
+    if _icons["coll"] is not None:
+        bpy.utils.previews.remove(_icons["coll"])
+        _icons["coll"] = None
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
