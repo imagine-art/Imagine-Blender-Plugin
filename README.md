@@ -3,7 +3,7 @@
 <img src="docs/logo_256.png" width="128" alt="ImagineArt for Blender logo">
 
 
-**Status 2026-12-16:** v0.10.2 (with MCP 0.10.2, protocol 6). Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
+**Status 2026-12-16:** v0.11.0 (with MCP 0.11.0, protocol 7): redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
 - **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
   - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
   - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
@@ -75,7 +75,7 @@ drives Blender through tool calls. The plugin has no prompt box and no model of 
 - **Two-way link** (protocol 3):
   - Agent to Blender: commands (scene, objects, screenshots, import, Python, generate, save).
   - Blender to agent: events the agent reads with `blender_live_events`: `job_done` / `job_failed` for
-    generations, `approval` when the user answers Yes / No or a request times out.
+    generations, `imagineart_org` and `imagineart_signed_in`.
   - The sidebar shows which agent is driving Blender (the MCP client's own name).
 - **Generation on fal:** 22 features (`catalog.json`); results are placed beside the scene. The agent starts them
   with `blender_generate`, which waits for the result by default. The sidebar Generate panel stays for manual use.
@@ -85,7 +85,7 @@ drives Blender through tool calls. The plugin has no prompt box and no model of 
   - Undo checkpoints before edits; an activity log.
 - **Tested:**
   - 12 of 12 tests pass, among them generate, image landing and the `job_done` event coming back, plus spend deny
-    and the approval-timeout event.
+    and the events.
   - All 22 features ran with real fal example outputs (no-key pilot).
 - **Paid pilot passed 2026-12-16** (`docs/paid_pilot_v0.5.0.png`): an MCP client drove a test Blender.
   - Seedream 5 Pro image: 32 s.
@@ -112,7 +112,7 @@ runs the agent's commands on Blender's main thread, with the user in control. Bl
 4. Start the bridge from your AI tool (`blender_status` or `blender_bridge_start`). Then in the 3D viewport, open
    the sidebar (N) > ImagineArt, tick **Allow agent connections** and press Connect.
 
-Preferences: Allow agent connections, Run Python policy, approval timeout, "Connect when Blender starts", and the bridge port (default 9346). The token is read
+Preferences: Let AI apps use Blender, Run Python and Paid generations (Allow / Never), fal key, "Connect when Blender starts", and the bridge port (default 9346). The token is read
 from `~/Library/Application Support/ImagineArtBlender/token` (macOS), `%APPDATA%\ImagineArtBlender\token` (Windows),
 or `~/.local/share/ImagineArtBlender/token` (Linux), or from `IAB_STATE_DIR`.
 
@@ -130,15 +130,14 @@ or `~/.local/share/ImagineArtBlender/token` (Linux), or from `IAB_STATE_DIR`.
 ## Safety model
 - **Allow agent connections** is off by default. Turning it off disconnects, and any waiting requests are denied.
 - **Run Python** policy:
-  - "Ask me each time" (the default) shows the code in the sidebar with Run it / Deny, plus a popup when possible.
-  - Unanswered requests fail after the approval timeout (90 s by default).
-- **Undo:** an undo checkpoint is saved before every edit and every approved run, so Ctrl+Z takes the agent's change
+  - Allow (the default) runs at once; Never refuses. Nothing waits for a Yes in Blender (removed 2026-12-16).
+- **Undo:** an undo checkpoint is saved before every edit and every Python run, so Ctrl+Z takes the agent's change
   back.
 - **Activity:** the last 50 commands are listed with their results.
 - **No telemetry.** The plugin honours Allow Online Access.
 
 ## Code layout
-`link.py` (outbound connection, reconnect), `commands.py` (what an agent can do), `safety.py` (dispatch, approvals,
+`link.py` (outbound connection, reconnect), `commands.py` (what an agent can do), `safety.py` (dispatch, Allow / Never,
 undo, activity), `__init__.py` (preferences, sidebar, operators).
 
 ## Licence
@@ -152,6 +151,11 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16: no approval flow. Owner: "dont wait for the approval thing - remove that flow". Run Python and Paid
+  generations are Allow (default) or Never; the Yes / No box, popup and timeout are gone.
+- 2026-12-16: sidebar redesign (review by another model, applied): one toggle, one status line, Account with a
+  Sign in button and the balance in its header, Generate with icon groups, a model search, Advanced folded, one
+  reason line above a greyed Generate; setup is a popover, settings live in Preferences. The ImagineArt tab stays.
 - 2026-12-16: Sky (360 world) is premium: it needs flux-3, which free ImagineArt plans don't get. Owner: "let it fail
   on free, this is a premium feature". No fallback model; the job fails with a message naming the paid plan.
 - 2026-12-16: the logo is a chrome sparkle inside Blender-style rotate-gizmo rings, modelled and rendered in Blender

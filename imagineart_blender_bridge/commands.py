@@ -294,8 +294,8 @@ def check_media(files):
 
 
 def approve_spend(args):
-    """args: {service, tool, arguments, cost?}: the user's Agent generations policy for spending outside this
-    plugin (an ImagineArt tool call). Reaching here means it was allowed (or the user said Yes)."""
+    """args: {service, tool, arguments, cost?}: the user's Paid generations setting for spending outside this
+    plugin (an ImagineArt tool call). Reaching here means it is allowed (Never is refused before this runs)."""
     return {"approved": True}
 
 

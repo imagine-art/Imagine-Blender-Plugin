@@ -9,7 +9,7 @@
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
    "label": "Image (ImagineArt)",
-   "description": "ImagineArt's default image model on the picked organization's credits. With input images it edits or restyles them (up to 4 references).",
+   "description": "ImagineArt's default image model on the picked organization's credits. With input images it edits or restyles them (up to 4 references). params.model picks a model (imagineart_call list_options).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true,
@@ -34,7 +34,8 @@
    },
    "import": "image_plane",
    "price": "ImagineArt credits",
-   "timeout": 900
+   "timeout": 900,
+   "model_kind": "image"
   },
   {
    "id": "ia.video",
@@ -43,7 +44,7 @@
    "tool": "generate_video",
    "endpoint": "imagineart/generate_video",
    "label": "Video (ImagineArt)",
-   "description": "ImagineArt's default video model on the picked organization's credits. One input image animates that still.",
+   "description": "ImagineArt's default video model on the picked organization's credits. One input image animates that still. params.model picks a model (imagineart_call list_options).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true,
@@ -70,7 +71,8 @@
    },
    "import": "video_plane",
    "price": "ImagineArt credits",
-   "timeout": 1800
+   "timeout": 1800,
+   "model_kind": "video"
   },
   {
    "id": "ia.enhance",
@@ -117,7 +119,7 @@
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
    "label": "Texture to material (ImagineArt)",
-   "description": "A seamless, tileable texture from a prompt (optionally a reference photo), applied as a material to the selected meshes at a real-world tile size (place.tile, metres per repeat; default 1). Roughness and bump come from its tones. No UVs needed.",
+   "description": "A seamless, tileable texture from a prompt (optionally a reference photo), applied as a material to the selected meshes at a real-world tile size (place.tile, metres per repeat; default 1). Roughness and bump come from its tones. No UVs needed. params.model picks a model (imagineart_call list_options).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true,
@@ -133,7 +135,8 @@
    },
    "import": "material",
    "price": "ImagineArt credits",
-   "timeout": 900
+   "timeout": 900,
+   "model_kind": "image"
   },
   {
    "id": "ia.backdrop",
@@ -142,7 +145,7 @@
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
    "label": "Backdrop plate (ImagineArt)",
-   "description": "A wide background plate on a self-lit card parented to the scene camera, filling its frame at a distance (place.distance, metres; default 40). Casts no shadows. Matches the camera's aspect if you pass aspect_ratio.",
+   "description": "A wide background plate on a self-lit card parented to the scene camera, filling its frame at a distance (place.distance, metres; default 40). Casts no shadows. Matches the camera's aspect if you pass aspect_ratio. params.model picks a model (imagineart_call list_options).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true,
@@ -169,7 +172,8 @@
    },
    "import": "backdrop",
    "price": "ImagineArt credits",
-   "timeout": 900
+   "timeout": 900,
+   "model_kind": "image"
   },
   {
    "id": "ia.sky",
@@ -203,7 +207,7 @@
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
    "label": "Cutout card (ImagineArt)",
-   "description": "Generates one subject (a person, tree, prop), removes its background, and stands it on an upright card of a real-world height (place.height, metres; default 1.7) at the 3D cursor or place.location, turning to face the camera.",
+   "description": "Generates one subject (a person, tree, prop), removes its background, and stands it on an upright card of a real-world height (place.height, metres; default 1.7) at the 3D cursor or place.location, turning to face the camera. params.model picks a model (imagineart_call list_options).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true,
@@ -236,7 +240,8 @@
    },
    "import": "cutout",
    "price": "ImagineArt credits (two steps)",
-   "timeout": 1200
+   "timeout": 1200,
+   "model_kind": "image"
   },
   {
    "id": "ia.cutout_image",

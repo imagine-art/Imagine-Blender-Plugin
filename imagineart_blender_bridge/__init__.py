@@ -34,62 +34,87 @@ def connect():
 
 
 def _agent_toggled(self, context):
-    if not self.agent_enabled:
+    if self.agent_enabled:
+        connect()
+    else:
         link.disconnect()
-        for k, p in list(safety.pending.items()):
-            if p["origin"] == "mcp":
-                safety.decide(False, k)
 
 
-POLICY_ITEMS = [("ask", "Ask me each time", "Show what the agent wants to do and wait for Yes / No"),
-                ("allow", "Always allow", "No questions"),
-                ("deny", "Never", "Refuse")]
+# Numbers keep saved settings meaningful: 0 was "Ask me each time" (removed 2026-12-16; reads as "" = Allow).
+POLICY_ITEMS = [("allow", "Allow", "AI apps can do this without asking", 'CHECKMARK', 1),
+                ("deny", "Never", "Refuse it", 'CANCEL', 2)]
 
 
 # ---------------- preferences ----------------
 class IAB_Prefs(bpy.types.AddonPreferences):
     bl_idname = __package__
     agent_enabled: bpy.props.BoolProperty(
-        name="Allow external agents", default=False, update=_agent_toggled,
-        description="Let AI agents outside Blender (Claude, Codex... through the imagineart-blender MCP) connect")
-    exec_policy: bpy.props.EnumProperty(name="Run Python", default="ask", items=POLICY_ITEMS)
-    spend_policy: bpy.props.EnumProperty(name="Agent generations", default="ask", items=POLICY_ITEMS,
-                                         description="When an agent wants to start a paid generation")
-    approval_timeout: bpy.props.IntProperty(name="Approval timeout (s)", default=90, min=10, max=900)
+        name="Let AI apps use Blender", default=False, update=_agent_toggled,
+        description="Turn this on, then ask your AI app (Claude, Cursor, Codex...) to work in Blender. "
+                    "It also connects this Blender to your ImagineArt account")
+    exec_policy: bpy.props.EnumProperty(name="Run Python", default="allow", items=POLICY_ITEMS,
+                                        description="Whether AI apps may run Python in this Blender. "
+                                                    "Its edits are undoable (Ctrl+Z)")
+    spend_policy: bpy.props.EnumProperty(name="Paid generations", default="allow", items=POLICY_ITEMS,
+                                         description="Whether AI apps may start generations that use credits")
     port: bpy.props.IntProperty(name="Bridge port", default=9346, min=1024, max=65535)
     auto_connect: bpy.props.BoolProperty(name="Connect when Blender starts", default=False)
     # Providers. Until ImagineArt sign-in exists these are the user's own keys (stored in Blender's preferences file).
     fal_key: bpy.props.StringProperty(name="fal key", subtype='PASSWORD', default="",
-                                      description="Your fal.ai API key (or set FAL_KEY). Later: ImagineArt sign-in")
-    fal_base: bpy.props.StringProperty(name="Generation endpoint", default="",
-                                       description="Empty = https://queue.fal.run (later the ImagineArt gateway)")
+                                      description="Your own fal.ai key (or set FAL_KEY), for 3D, panoramas and mesh tools. "
+                                                  "Kept in Blender's preferences file")
+    fal_base: bpy.props.StringProperty(name="fal endpoint", default="",
+                                       description="Empty = https://queue.fal.run")
     show_gallery: bpy.props.BoolProperty(name="Generations button in the viewport", default=True,
                                          description="Show the Generations button and gallery in 3D viewports")
 
     def draw(self, context):
-        col = self.layout.column()
-        for k in ("agent_enabled", "exec_policy", "spend_policy", "approval_timeout", "auto_connect", "port",
-                  "fal_key", "fal_base", "show_gallery"):
-            col.prop(self, k)
+        lay = self.layout
+        for title, icon, keys in (("Connection", 'LINKED', ("agent_enabled", "auto_connect", "port")),
+                                  ("Permissions", 'LOCKED', ("exec_policy", "spend_policy")),
+                                  ("Viewport", 'IMAGE_BACKGROUND', ("show_gallery",))):
+            box = lay.box()
+            box.label(text=title, icon=icon)
+            for k in keys:
+                box.prop(self, k)
+        box = lay.box()
+        box.label(text="Generation: ImagineArt (your account)", icon='CHECKMARK')
+        box.label(text="Results go to <blend folder>/imagineart/")
+        box = lay.box()
+        box.label(text="Developer: fal fallback", icon='TOOL_SETTINGS')
+        box.label(text="For 3D, panoramas and mesh tools")
+        box.prop(self, "fal_key")
+        box.prop(self, "fal_base")
+        box = lay.box()
+        box.label(text="Set up an AI app", icon='CONSOLE')
+        _draw_setup(box)
 
 
 # ---------------- per-scene UI state ----------------
 _feature_items = []  # Blender needs these kept alive for dynamic enums
+GROUP_ICONS = {"image": 'IMAGE_DATA', "video": 'FILE_MOVIE', "material": 'MATERIAL', "environment": 'WORLD',
+               "cutout": 'IMAGE_RGB_ALPHA', "audio": 'SOUND', "model3d": 'MESH_MONKEY', "tools": 'TOOL_SETTINGS'}
 
 
 def _features_cb(self, context):
     _feature_items.clear()
     try:
-        for f in catalog.in_group(self.group):
-            _feature_items.append((f["id"], f["label"], f.get("description", "")))
+        for i, f in enumerate(catalog.in_group(self.group)):
+            tip = f.get("description", "") + (f"\nLicence: {f['license']}" if f.get("license") else "")
+            label = _short_label(f["label"])
+            if f.get("provider") != "imagineart" and "(fal)" not in label:
+                label += " (fal)"
+            _feature_items.append((f["id"], label, tip, 'SOLO_ON' if f.get("premium") else 'NONE', i))
     except Exception as e:
         _feature_items.append(("", f"catalog error: {e}", ""))
     return _feature_items or [("", "(none yet)", "")]
 
 
 class IAB_State(bpy.types.PropertyGroup):
-    group: bpy.props.EnumProperty(name="Group", items=[(g, n, "") for g, n in catalog.GROUPS])
-    feature: bpy.props.EnumProperty(name="Model", items=_features_cb)
+    group: bpy.props.EnumProperty(name="Group", items=[(g, n, n, GROUP_ICONS.get(g, 'NONE'), i)
+                                                       for i, (g, n) in enumerate(catalog.GROUPS)],
+                                  update=lambda self, ctx: _group_changed(self))
+    feature: bpy.props.EnumProperty(name="Feature", items=_features_cb, description="What to make")
     prompt: bpy.props.StringProperty(name="Prompt", default="")
     source: bpy.props.EnumProperty(name="Input", default="none", items=[
         ("none", "None", "No input image"), ("viewport", "Viewport", "A capture of the 3D viewport"),
@@ -104,8 +129,43 @@ class IAB_State(bpy.types.PropertyGroup):
                                     description="Real-world size one repeat of the texture covers")
     height_m: bpy.props.FloatProperty(name="Height", default=1.7, min=0.01, soft_max=50, unit='LENGTH',
                                       description="How tall the cutout card stands")
+    ia_model: bpy.props.StringProperty(name="Model", default="",
+                                       description="Which ImagineArt model makes it (empty: ImagineArt's default)")
+    aspect_e: bpy.props.EnumProperty(name="Aspect", items=lambda self, ctx: _values_items(self, "aspect_values"))
+    duration_e: bpy.props.EnumProperty(name="Duration", items=lambda self, ctx: _values_items(self, "duration_values"))
     distance_m: bpy.props.FloatProperty(name="Distance", default=40.0, min=0.1, soft_max=1000, unit='LENGTH',
                                         description="How far behind the camera's view the backdrop stands")
+
+
+def _group_changed(s):
+    """A new group starts at its first feature (the enum keeps the old index otherwise)."""
+    items = _features_cb(s, None)
+    if items and items[0][0]:
+        s.feature = items[0][0]
+
+
+_values_cache = {}
+
+
+def _values_items(self, field):
+    """Aspect / duration dropdown: the feature's allowed values, first item = the model's default."""
+    try:
+        vals = [str(v) for v in catalog.get(self.feature).get(field) or []]
+    except (KeyError, TypeError):
+        vals = []
+    key = (field, tuple(vals))
+    if key not in _values_cache:
+        unit = "s" if field == "duration_values" else ""
+        _values_cache[key] = [("_", "Default", "The model's default")] + [
+            (v, v + (unit if v.isdigit() else ""), "") for v in vals]
+    return _values_cache[key]
+
+
+def _current_feature(s):
+    try:
+        return catalog.get(s.feature) if s.feature else None
+    except KeyError:
+        return None
 
 
 def _wrap(col, text, width=38, limit=40):
@@ -140,45 +200,6 @@ class IAB_OT_disconnect(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class IAB_OT_approve(bpy.types.Operator):
-    bl_idname = "iab.approve"
-    bl_label = "Yes"
-    bl_description = "Allow what the agent asked for (an undo step is saved first for edits)"
-    bl_options = {'INTERNAL'}
-    key: bpy.props.IntProperty(default=-1)
-
-    def execute(self, context):
-        if not safety.decide(True, self.key):
-            self.report({'WARNING'}, "That request was already answered or has expired")
-        return {'FINISHED'}
-
-
-class IAB_OT_deny(bpy.types.Operator):
-    bl_idname = "iab.deny"
-    bl_label = "No"
-    bl_options = {'INTERNAL'}
-    key: bpy.props.IntProperty(default=-1)
-
-    def execute(self, context):
-        safety.decide(False, self.key)
-        return {'FINISHED'}
-
-
-class IAB_OT_request_full(bpy.types.Operator):
-    """Open the agent's full request in your text viewer before you answer"""
-    bl_idname = "iab.request_full"
-    bl_label = "Read the full request"
-    bl_options = {'INTERNAL'}
-    key: bpy.props.IntProperty(default=-1)
-
-    def execute(self, context):
-        from . import platform_util
-        path = safety.full_text_file(self.key)
-        if path:
-            platform_util.open_path(path)
-        return {'FINISHED'}
-
-
 class IAB_OT_generate(bpy.types.Operator):
     bl_idname = "iab.generate"
     bl_label = "Generate"
@@ -192,12 +213,17 @@ class IAB_OT_generate(bpy.types.Operator):
             params = {}
             for k, prop in (("aspect", "aspect"), ("duration", "duration"), ("negative", "negative")):
                 v = getattr(s, prop).strip()
+                if k in ("aspect", "duration") and f.get(k + "_values"):
+                    v = getattr(s, k + "_e")
+                    v = "" if v == "_" else v
                 if k in knobs and v:
                     params[knobs[k]] = int(v) if v.isdigit() and k == "duration" else v
             if "seed" in knobs and s.seed >= 0:
                 params[knobs["seed"]] = s.seed
             if s.extra.strip():
                 params.update(json.loads(s.extra))
+            if f.get("model_kind") and s.ia_model:
+                params["model"] = s.ia_model
             files = [bpy.path.abspath(s.image_file)] if s.source == "file" and s.image_file else []
             src = s.source if s.source in ("viewport", "camera") else None
             mode = f.get("import")
@@ -238,6 +264,30 @@ def logo_icon():
     return c["logo"].icon_id if c and "logo" in c else 0
 
 
+def _short_label(label):
+    import re
+    return re.sub(r"\s*\(ImagineArt[^)]*\)", "", label)
+
+
+def _draw_jobs(layout):
+    """Running jobs, and failed ones until dismissed; finished work is in the gallery."""
+    show = [j for j in jobs.jobs.values() if not j.get("dismissed") and j["status"] not in ("done", "cancelled")]
+    if not show:
+        return
+    box = layout.box()
+    for j in show[-5:]:
+        bad = j["status"] in ("failed", "import failed")
+        r = box.row()
+        r.label(text=f"{_short_label(j['label'])[:24]}  {'failed' if bad else j['status']}",
+                icon='ERROR' if bad else 'SORTTIME')
+        if bad:
+            r.operator("iab.dismiss_job", text="", icon='X', emboss=False).job = j["id"]
+            if j.get("error"):
+                _wrap(box, j["error"], 36, 2)
+        else:
+            r.operator("iab.cancel_job", text="", icon='X', emboss=False).job = j["id"]
+
+
 class IAB_PT_main(_Base, bpy.types.Panel):
     bl_label = "ImagineArt"
 
@@ -245,34 +295,98 @@ class IAB_PT_main(_Base, bpy.types.Panel):
         if logo_icon():
             self.layout.label(text="", icon_value=logo_icon())
 
+    def draw_header_preset(self, context):
+        st, p = link.state, link.prefs()
+        icon = ('LINKED' if st["status"] == "connected"
+                else 'UNLINKED' if p.agent_enabled else 'NONE')
+        if icon != 'NONE':
+            self.layout.label(text="", icon=icon)
+        self.layout.operator("iab.open_prefs", text="", icon='PREFERENCES', emboss=False)
+
     def draw(self, context):
         p = link.prefs()
         st = link.state
         col = self.layout.column()
-        col.prop(p, "agent_enabled")
-        if not p.agent_enabled:
-            col.label(text="Turn this on, then ask your AI app to work in Blender", icon='INFO')
-        else:
-            linked = st["status"] == "connected"
+        row = col.row()
+        row.scale_y = 1.3
+        if isinstance(p, bpy.types.AddonPreferences):
+            row.prop(p, "agent_enabled", toggle=True, icon='LINKED' if p.agent_enabled else 'UNLINKED')
+        else:  # loaded without its preferences (a script import, not an installed extension)
+            row.label(text="Install the extension to connect", icon='ERROR')
+        if p.agent_enabled:
             ag = st["agent"]
-            if linked and ag["active"]:
-                col.label(text=f"{ag['name'] or 'An agent'} is working in Blender", icon='LINKED')
-            elif linked:
-                col.label(text="Ready: waiting for an AI agent", icon='LINKED')
+            if st["status"] == "connected":
+                col.label(text=f"{ag['name'] or 'Your AI app'} is working" if ag["active"] else "Ready for your AI app",
+                          icon='CHECKMARK')
             else:
-                col.label(text=f"Bridge: {st['status']}", icon='FILE_REFRESH' if st["status"] == "reconnecting" else 'UNLINKED')
+                r = col.row()
+                r.label(text="Reconnecting..." if st["status"] == "reconnecting" else "Not connected",
+                        icon='FILE_REFRESH' if st["status"] == "reconnecting" else 'UNLINKED')
+                r.operator("iab.connect", text="Retry")
                 if st["error"]:
-                    _wrap(col, st["error"], 38, 3)
-            row = col.row()
-            row.operator("iab.disconnect" if (st["sock"] or st["want"]) else "iab.connect")
-        if not jobs.fal_settings()[0]:
-            col.label(text="3D and panoramas (fal): add a fal key", icon='KEYINGSET')
-        running = [j for j in jobs.jobs.values() if j["status"] not in ("done", "failed", "import failed", "cancelled")]
-        if running:
-            col.label(text=f"{len(running)} generation(s) running", icon='SORTTIME')
+                    _wrap(col, st["error"], 36, 2)
+        if not st["agent"]["name"]:
+            col.popover("IAB_PT_setup_pop", text="Set up an AI app", icon='HELP')
+        _draw_jobs(col)
         n = len(jobs.gallery_items())
         col.operator("iab.gallery_toggle", text=("Close generations" if gallery.G["open"] else f"Generations ({n})"),
                      icon='IMAGE_BACKGROUND')
+
+
+class IAB_OT_open_prefs(bpy.types.Operator):
+    """ImagineArt preferences: connection, permissions, fal key"""
+    bl_idname = "iab.open_prefs"
+    bl_label = "ImagineArt preferences"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        bpy.ops.preferences.addon_show(module=__package__)
+        return {'FINISHED'}
+
+
+class IAB_OT_dismiss_job(bpy.types.Operator):
+    """Hide this failed job (it stays in the activity log)"""
+    bl_idname = "iab.dismiss_job"
+    bl_label = "Dismiss"
+    bl_options = {'INTERNAL'}
+    job: bpy.props.StringProperty()
+
+    def execute(self, context):
+        if self.job in jobs.jobs:
+            jobs.jobs[self.job]["dismissed"] = True
+        return {'FINISHED'}
+
+
+_model_items_keep = []
+
+
+def _pick_model_items(self, context):
+    try:
+        kind = _current_feature(context.scene.iab).get("model_kind")
+    except AttributeError:
+        kind = None
+    _model_items_keep.clear()
+    _model_items_keep.append(("_", "ImagineArt default", "Let ImagineArt pick"))
+    for m in account.models(kind) if kind else []:
+        _model_items_keep.append((m["id"], m["id"] + ("  (default)" if m.get("default") else ""), ""))
+    return _model_items_keep
+
+
+class IAB_OT_pick_model(bpy.types.Operator):
+    """Pick the ImagineArt model (type to search)"""
+    bl_idname = "iab.pick_model"
+    bl_label = "Model"
+    bl_options = {'INTERNAL'}
+    bl_property = "model"
+    model: bpy.props.EnumProperty(items=_pick_model_items)
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        context.scene.iab.ia_model = "" if self.model == "_" else self.model
+        return {'FINISHED'}
 
 
 class IAB_OT_set_org(bpy.types.Operator):
@@ -291,6 +405,20 @@ class IAB_OT_set_org(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class IAB_OT_sign_in(bpy.types.Operator):
+    """Sign in with your ImagineArt account in the browser (the sign-in stays on this computer, never in Blender)"""
+    bl_idname = "iab.sign_in"
+    bl_label = "Sign in to ImagineArt"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        if not account.request("login"):
+            self.report({'WARNING'}, "ImagineArt: connect first")
+            return {'CANCELLED'}
+        self.report({'INFO'}, "ImagineArt: finish signing in in your browser")
+        return {'FINISHED'}
+
+
 class IAB_OT_account_refresh(bpy.types.Operator):
     """Reload your ImagineArt organizations and credit balance"""
     bl_idname = "iab.account_refresh"
@@ -298,6 +426,7 @@ class IAB_OT_account_refresh(bpy.types.Operator):
     bl_options = {'INTERNAL'}
 
     def execute(self, context):
+        account.state["models"].clear()
         if not account.request("get"):
             self.report({'WARNING'}, "ImagineArt: connect first")
         return {'FINISHED'}
@@ -316,36 +445,50 @@ class IAB_MT_orgs(bpy.types.Menu):
 
 
 class IAB_PT_account(_Base, bpy.types.Panel):
-    bl_label = "ImagineArt account"
+    bl_label = "Account"
     bl_parent_id = "IAB_PT_main"
+
+    @classmethod
+    def poll(cls, context):
+        return link.state["status"] == "connected"
+
+    def draw_header_preset(self, context):
+        b = account.state["balance"]
+        if b and account.state["signed_in"]:
+            self.layout.label(text=str(b.get("display") or b.get("credits")))
 
     def draw(self, context):
         col = self.layout.column()
         a = account.state
-        if link.state["status"] != "connected":
-            col.label(text="Connect to see your account", icon='UNLINKED')
-            return
         account.maybe_refresh()
+        if a["status"] == "signing_in":
+            r = col.row()
+            r.enabled = False
+            r.scale_y = 1.3
+            r.operator("iab.sign_in", text="Finish signing in in your browser", icon='SORTTIME')
+            return
         if a["signed_in"] is None:
-            col.label(text="Loading..." if a["status"] == "loading" else "Not loaded", icon='SORTTIME')
+            col.label(text="Loading..." if a["status"] == "loading" else "Could not load your account",
+                      icon='SORTTIME' if a["status"] == "loading" else 'ERROR')
             if a["status"] == "error":
-                _wrap(col, a["error"], 38, 3)
-            col.operator("iab.account_refresh", icon='FILE_REFRESH')
+                _wrap(col, a["error"], 36, 2)
+                col.operator("iab.account_refresh", text="Retry", icon='FILE_REFRESH')
             return
         if not a["signed_in"]:
-            col.label(text="Not signed in to ImagineArt", icon='USER')
-            _wrap(col, "Ask your AI app to sign in to ImagineArt (imagineart_login); the sign-in opens in your browser.", 38, 4)
-            col.operator("iab.account_refresh", icon='FILE_REFRESH')
+            r = col.row()
+            r.scale_y = 1.3
+            r.operator("iab.sign_in", icon='USER')
+            if a["status"] == "error":
+                _wrap(col, a["error"], 36, 2)
             return
         cur = account.current()
-        col.label(text="Organization (credits and generations):")
         row = col.row(align=True)
         row.menu("IAB_MT_orgs", text=(cur["name"] if cur else "Pick an organization"), icon='COMMUNITY')
         row.operator("iab.account_refresh", text="", icon='FILE_REFRESH')
         if a["status"] == "switching":
             col.label(text="Switching...", icon='SORTTIME')
         elif a["status"] == "error":
-            _wrap(col, a["error"], 38, 3)
+            _wrap(col, a["error"], 36, 2)
         bt = account.balance_text()
         if bt:
             col.label(text=bt)
@@ -373,53 +516,69 @@ class IAB_OT_copy_snippet(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class IAB_PT_connect(_Base, bpy.types.Panel):
-    bl_label = "Connect your AI app"
-    bl_parent_id = "IAB_PT_main"
-    bl_options = {'DEFAULT_CLOSED'}
+def _draw_setup(col):
+    col.label(text="Run once in a terminal:", icon='CONSOLE')
+    box = col.box()
+    box.label(text=SNIPPETS["setup"])
+    col.operator("iab.copy_snippet", text="Copy command", icon='COPYDOWN').kind = "setup"
+    col.menu("IAB_MT_setup_more", text="Other apps", icon='DOWNARROW_HLT')
+
+
+class IAB_MT_setup_more(bpy.types.Menu):
+    bl_idname = "IAB_MT_setup_more"
+    bl_label = "Add it by hand"
 
     def draw(self, context):
         col = self.layout.column()
-        _wrap(col, "Claude, Cursor, Codex, Windsurf and other MCP apps drive Blender through the imagineart-blender "
-                   "MCP server (needs Node.js).", 38, 4)
-        box = col.box()
-        box.label(text="Easiest: run once in a terminal", icon='CONSOLE')
-        box.label(text=SNIPPETS["setup"])
-        box.operator("iab.copy_snippet", text="Copy the command", icon='COPYDOWN').kind = "setup"
-        col.label(text="Or add it by hand:")
-        col.operator("iab.copy_snippet", text="Claude Desktop / Cursor / Windsurf (JSON)", icon='COPYDOWN').kind = "json"
-        col.operator("iab.copy_snippet", text="Claude Code (command)", icon='COPYDOWN').kind = "claude_code"
-        col.operator("iab.copy_snippet", text="Codex (config.toml)", icon='COPYDOWN').kind = "codex"
-        _wrap(col, "ChatGPT and claude.ai (web): add https://mcp.imagine.art as a connector for ImagineArt "
-                   "generation; driving Blender needs a desktop app.", 38, 4)
+        col.operator("iab.copy_snippet", text="Claude Desktop / Cursor / Windsurf", icon='COPYDOWN').kind = "json"
+        col.operator("iab.copy_snippet", text="Claude Code", icon='COPYDOWN').kind = "claude_code"
+        col.operator("iab.copy_snippet", text="Codex", icon='COPYDOWN').kind = "codex"
 
 
-class IAB_PT_approvals(_Base, bpy.types.Panel):
-    bl_label = "Waiting for you"
-    bl_parent_id = "IAB_PT_main"
-
-    @classmethod
-    def poll(cls, context):
-        return bool(safety.pending)
+class IAB_PT_setup_pop(bpy.types.Panel):
+    """Connect Claude, Cursor, Codex and other AI apps (needs Node.js). ChatGPT and claude.ai on the web can't
+    drive Blender; they can add https://mcp.imagine.art as a connector for generation."""
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'HEADER'
+    bl_label = "Set up an AI app"
+    bl_ui_units_x = 14
 
     def draw(self, context):
-        k, p = safety.oldest()
         col = self.layout.column()
-        who = link.state["agent"]["name"] or "The agent"
-        n = len(safety.pending)
-        col.label(text=f"{who} asks" + (f" (1 of {n})" if n > 1 else ""), icon='QUESTION')
-        col.label(text=safety.ASK_TEXT[p["kind"]])
-        box = col.box()
-        lines = safety.wrapped(p["summary"], 38)
-        for line in lines[:safety.SHOW_LINES]:
-            box.label(text=line)
-        if len(lines) > safety.SHOW_LINES:
-            box.label(text=f"{len(lines) - safety.SHOW_LINES} more lines", icon='ERROR')
-        col.operator("iab.request_full", text="Read the full request", icon='TEXT').key = k
-        row = col.row()
-        row.scale_y = 1.3
-        row.operator("iab.approve", text="Yes", icon='CHECKMARK').key = k
-        row.operator("iab.deny", text="No", icon='CANCEL').key = k
+        col.label(text="Set up an AI app")
+        _draw_setup(col)
+
+
+def _price_short(f):
+    import re
+    m = re.search(r"\$\d+(?:\.\d+)?", f.get("price") or "")
+    return f"~{m.group(0)}" if m else ""
+
+
+def _blocker(context, f):
+    """The one reason Generate can't run now, or ''."""
+    s = context.scene.iab
+    inp = f.get("inputs", {})
+    if f.get("provider") == "imagineart":
+        if link.state["status"] != "connected":
+            return "Turn on AI apps to connect"
+        if account.state["signed_in"] is False:
+            return "Sign in to generate"
+        b = account.state["balance"] or {}
+        if f.get("premium") and "free" in str(b.get("plan") or "").lower():
+            return "Needs a paid ImagineArt plan"
+    elif not jobs.fal_settings()[0]:
+        return "Needs a fal key (preferences)"
+    if inp.get("prompt") and not inp.get("image_required") and not s.prompt.strip() and s.source == "none":
+        return "Write a prompt"
+    if inp.get("image_required") and s.source == "none":
+        return "Needs an input image"
+    meshes = [o for o in context.selected_objects if o.type == 'MESH']
+    if (inp.get("mesh") or f.get("import") == "material") and not meshes:
+        return "Select a mesh"
+    if f.get("import") == "backdrop" and not context.scene.camera:
+        return "Needs a scene camera"
+    return ""
 
 
 class IAB_PT_generate(_Base, bpy.types.Panel):
@@ -429,74 +588,62 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
     def draw(self, context):
         s = context.scene.iab
         col = self.layout.column()
-        col.prop(s, "group")
-        col.prop(s, "feature")
-        try:
-            f = catalog.get(s.feature) if s.feature else None
-        except KeyError:
-            f = None
+        col.row(align=True).prop(s, "group", expand=True, icon_only=True)
+        col.prop(s, "feature", text="")
+        f = _current_feature(s)
         if not f:
             return
-        if f.get("premium"):
-            col.label(text="Premium: needs a paid ImagineArt plan", icon='SOLO_ON')
-        if f.get("description"):
-            _wrap(col, f["description"], 38, 3)
         inp, knobs = f.get("inputs", {}), f.get("knobs", {})
+        if f.get("model_kind"):
+            col.operator("iab.pick_model", text=f"Model: {s.ia_model or 'ImagineArt default'}", icon='SHADERFX')
         if inp.get("prompt"):
-            col.prop(s, "prompt")
+            col.label(text="Text" if f.get("prompt_field") == "text" else "Prompt")
+            col.prop(s, "prompt", text="")
         if inp.get("image") or inp.get("images"):
             col.prop(s, "source")
             if s.source == "file":
-                col.prop(s, "image_file")
-            if inp.get("image_required") and s.source == "none":
-                col.label(text="This model needs an input image", icon='ERROR')
-        if inp.get("mesh"):
-            n = len([o for o in context.selected_objects if o.type == 'MESH'])
-            col.label(text=f"Input: selected mesh ({n} selected)", icon='MESH_DATA' if n else 'ERROR')
-        if f.get("license"):
-            _wrap(col, f"Licence: {f['license']}", 38, 2)
+                col.prop(s, "image_file", text="")
         mode = f.get("import")
-        if mode == "material":
-            n = len([o for o in context.selected_objects if o.type == 'MESH'])
-            col.label(text=f"Applies to the selected meshes ({n})", icon='MATERIAL' if n else 'ERROR')
+        if inp.get("mesh"):
+            col.label(text="Uses the selected mesh", icon='MESH_DATA')
+        elif mode == "material":
+            col.label(text="Applies to the selected meshes", icon='MATERIAL')
             col.prop(s, "tile_m")
         elif mode == "cutout":
-            col.label(text="Stands at the 3D cursor, facing the camera", icon='IMAGE_RGB_ALPHA')
+            col.label(text="At the 3D cursor, facing camera", icon='IMAGE_RGB_ALPHA')
             col.prop(s, "height_m")
         elif mode == "backdrop":
-            col.label(text="Fills the scene camera's view", icon='OUTLINER_OB_CAMERA' if context.scene.camera else 'ERROR')
+            col.label(text="Fills the camera view", icon='OUTLINER_OB_CAMERA')
             col.prop(s, "distance_m")
         elif mode == "sound":
-            col.label(text=f"Sequencer, at frame {context.scene.frame_current}", icon='SOUND')
-        if "aspect" in knobs:
-            col.prop(s, "aspect", text=f"Aspect ({', '.join(f.get('aspect_values', [])[:4])})")
-        if "duration" in knobs:
-            col.prop(s, "duration", text=f"Duration ({', '.join(map(str, f.get('duration_values', [])))})")
-        if "negative" in knobs:
-            col.prop(s, "negative")
-        if "seed" in knobs:
-            col.prop(s, "seed")
-        col.prop(s, "extra")
-        if f.get("price"):
-            col.label(text=f"Cost: {f['price']}", icon='INFO')
+            col.label(text=f"Sequencer, frame {context.scene.frame_current}", icon='SOUND')
+        elif mode == "hdri":
+            col.label(text="Becomes the world", icon='WORLD')
+        for k in ("aspect", "duration"):
+            if k in knobs:
+                col.prop(s, k + "_e" if f.get(k + "_values") else k)
+        adv = [k for k in ("negative", "seed") if k in knobs]
+        if hasattr(col, "panel"):
+            head, body = col.panel("iab_advanced", default_closed=True)
+            head.label(text="Advanced")
+        else:
+            body = col
+        if body:
+            for k in adv:
+                body.prop(s, k)
+            body.prop(s, "extra")
+        why = _blocker(context, f)
+        if why and why != "Write a prompt":  # an empty prompt only greys the button
+            col.label(text=why, icon='ERROR')
         row = col.row()
-        row.scale_y = 1.4
-        row.operator("iab.generate", icon='PLAY')
-        recent = list(jobs.jobs.values())[-6:][::-1]
-        if recent:
-            box = col.box()
-            for j in recent:
-                r = box.row()
-                icon = {'done': 'CHECKMARK', 'failed': 'ERROR', 'import failed': 'ERROR'}.get(j["status"], 'SORTTIME')
-                r.label(text=f"{j['label'][:22]}  {j['status']}", icon=icon)
-                if icon == 'SORTTIME':
-                    r.operator("iab.cancel_job", text="", icon='X').job = j["id"]
-                if j.get("error"):
-                    _wrap(box, j["error"], 38, 2)
+        row.scale_y = 1.5
+        row.enabled = not why
+        price = _price_short(f)
+        row.operator("iab.generate", text="Generate" + (f" · {price}" if price else ""), icon='PLAY')
 
 
 class IAB_PT_safety(_Base, bpy.types.Panel):
-    bl_label = "Safety"
+    bl_label = "Permissions"
     bl_parent_id = "IAB_PT_main"
     bl_options = {'DEFAULT_CLOSED'}
 
@@ -505,24 +652,6 @@ class IAB_PT_safety(_Base, bpy.types.Panel):
         col = self.layout.column()
         col.prop(p, "exec_policy")
         col.prop(p, "spend_policy")
-        col.prop(p, "approval_timeout")
-        col.label(text="Agent edits are undoable (Ctrl+Z).", icon='LOOP_BACK')
-
-
-class IAB_PT_settings(_Base, bpy.types.Panel):
-    bl_label = "Settings"
-    bl_parent_id = "IAB_PT_main"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        p = link.prefs()
-        col = self.layout.column()
-        col.label(text="Generation (fal.ai for now)")
-        col.prop(p, "fal_key")
-        col.prop(p, "fal_base")
-        col.separator()
-        col.label(text="Keys are kept in Blender's preferences file.", icon='INFO')
-        col.label(text="Results go to <blend folder>/imagineart/")
 
 
 class IAB_PT_activity(_Base, bpy.types.Panel):
@@ -530,19 +659,20 @@ class IAB_PT_activity(_Base, bpy.types.Panel):
     bl_parent_id = "IAB_PT_main"
     bl_options = {'DEFAULT_CLOSED'}
 
+    @classmethod
+    def poll(cls, context):
+        return bool(safety.activity)
+
     def draw(self, context):
         col = self.layout.column()
-        if not safety.activity:
-            col.label(text="No agent activity yet")
-        for a in list(safety.activity)[-12:][::-1]:
-            col.label(text=f"{a['t']} {a['origin']}  {a['cmd']}  {a['note']}"[:80], icon='CHECKMARK' if a["ok"] else 'ERROR')
+        for a in list(safety.activity)[-8:][::-1]:
+            col.label(text=f"{a['t']}  {a['cmd']}  {a['note']}"[:40], icon='CHECKMARK' if a["ok"] else 'ERROR')
 
 
-CLASSES = (IAB_OT_request_full, IAB_OT_copy_snippet, IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect, IAB_OT_approve, IAB_OT_deny, IAB_OT_generate,
-           IAB_OT_cancel_job,
-           IAB_OT_set_org, IAB_OT_account_refresh, IAB_MT_orgs,
-           IAB_PT_main, IAB_PT_account, IAB_PT_connect, IAB_PT_approvals, IAB_PT_generate, IAB_PT_safety,
-           IAB_PT_settings, IAB_PT_activity)
+CLASSES = (IAB_OT_copy_snippet, IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect,
+           IAB_OT_generate, IAB_OT_cancel_job, IAB_OT_dismiss_job, IAB_OT_open_prefs,
+           IAB_OT_pick_model, IAB_OT_set_org, IAB_OT_sign_in, IAB_OT_account_refresh, IAB_MT_orgs, IAB_MT_setup_more,
+           IAB_PT_setup_pop, IAB_PT_main, IAB_PT_account, IAB_PT_generate, IAB_PT_safety, IAB_PT_activity)
 
 
 def _auto():

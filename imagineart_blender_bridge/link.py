@@ -15,7 +15,7 @@ import types
 
 import bpy
 
-PROTOCOL = 6
+PROTOCOL = 7
 RETRY_S = 3.0
 PACKAGE = __package__
 
@@ -31,7 +31,7 @@ def prefs():
         return bpy.context.preferences.addons[PACKAGE].preferences
     except (KeyError, AttributeError):
         return types.SimpleNamespace(port=int(os.environ.get("IAB_BLENDER_PORT", 9346)), agent_enabled=False,
-                                     exec_policy="ask", approval_timeout=90, auto_connect=False)
+                                     exec_policy="allow", spend_policy="allow", auto_connect=False)
 
 
 def state_dir():
