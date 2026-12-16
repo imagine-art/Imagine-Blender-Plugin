@@ -5,7 +5,7 @@ IAB_CATALOG may point at another catalog file (tests use a fake one).
 
 Feature fields:
   id, group (image | video | material | environment | cutout | audio | model3d | tools), label, endpoint, description,
-  provider (imagineart; else fal), tool, status_tool, chain: [{tool, arg, label}] (ImagineArt steps run in order),
+  provider (imagineart; else fal), tool, status_tool, premium (paid ImagineArt plans only: no fallback, a clear error), chain: [{tool, arg, label}] (ImagineArt steps run in order),
   inputs: {prompt: field, prompt_required, image: field | images: field (list), image_required, max_images},
   knobs: {aspect|seed|duration|negative|resolution: provider field}, aspect_values: [...], duration_values: [...],
   defaults: {field: value}, output: {path, extra: [paths], ext},
@@ -55,4 +55,5 @@ def brief(f):
             "mesh_input": "selected mesh" if inp.get("mesh") else "none",
             "knobs": sorted(f.get("knobs", {})), "result": f.get("import"), "price": f.get("price", ""),
             "service": "ImagineArt" if f.get("provider") == "imagineart" else "fal",
+            **({"premium": "needs a paid ImagineArt plan"} if f.get("premium") else {}),
             **({"license": f["license"]} if f.get("license") else {})}

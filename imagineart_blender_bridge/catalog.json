@@ -177,8 +177,8 @@
    "provider": "imagineart",
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
-   "label": "Sky / 360 world (ImagineArt)",
-   "description": "A 2:1 equirectangular panorama set as the world (lighting and reflections, kept the previous world). For sharper HDR lighting use environment.panorama on fal.",
+   "label": "Sky / 360 world (ImagineArt, premium)",
+   "description": "Premium: needs a paid ImagineArt plan (it uses flux-3; free plans only get imagine-art-2.0). A 2:1 equirectangular panorama set as the world (lighting and reflections, keeps the previous world). For sharper HDR lighting use environment.panorama on fal.",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true
@@ -193,7 +193,8 @@
    },
    "import": "hdri",
    "price": "ImagineArt credits",
-   "timeout": 900
+   "timeout": 900,
+   "premium": true
   },
   {
    "id": "ia.cutout",

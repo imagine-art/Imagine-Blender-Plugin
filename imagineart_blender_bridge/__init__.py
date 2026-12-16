@@ -437,6 +437,8 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
             f = None
         if not f:
             return
+        if f.get("premium"):
+            col.label(text="Premium: needs a paid ImagineArt plan", icon='SOLO_ON')
         if f.get("description"):
             _wrap(col, f["description"], 38, 3)
         inp, knobs = f.get("inputs", {}), f.get("knobs", {})

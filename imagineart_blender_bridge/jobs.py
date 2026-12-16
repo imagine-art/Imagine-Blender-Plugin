@@ -235,6 +235,8 @@ def _ia_worker(job, feature, pending_args, key=None, base=None):
         _save_history()  # resumable from here
         _ia_follow(job, feature, client, sub)
     except Exception as e:
+        if feature.get("premium") and not job.get("_stop"):  # owner: premium features fail on free plans, no fallback
+            e = ProviderError(f"{feature['label']} is a premium feature: it needs a paid ImagineArt plan. ({e})")
         _fail(job, e)
     _done.put(job["id"])
 
