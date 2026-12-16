@@ -448,10 +448,6 @@ class IAB_PT_account(_Base, bpy.types.Panel):
     bl_label = "Account"
     bl_parent_id = "IAB_PT_main"
 
-    @classmethod
-    def poll(cls, context):
-        return link.state["status"] == "connected"
-
     def draw_header_preset(self, context):
         b = account.state["balance"]
         if b and account.state["signed_in"]:
@@ -460,6 +456,9 @@ class IAB_PT_account(_Base, bpy.types.Panel):
     def draw(self, context):
         col = self.layout.column()
         a = account.state
+        if link.state["status"] != "connected":
+            col.label(text="Turn on AI apps above to sign in", icon='INFO')
+            return
         account.maybe_refresh()
         if a["status"] == "signing_in":
             r = col.row()
@@ -561,7 +560,7 @@ def _blocker(context, f):
     inp = f.get("inputs", {})
     if f.get("provider") == "imagineart":
         if link.state["status"] != "connected":
-            return "Turn on AI apps to connect"
+            return "Turn on AI apps above"
         if account.state["signed_in"] is False:
             return "Sign in to generate"
         b = account.state["balance"] or {}
@@ -588,7 +587,9 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
     def draw(self, context):
         s = context.scene.iab
         col = self.layout.column()
-        col.row(align=True).prop(s, "group", expand=True, icon_only=True)
+        grid = col.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
+        grid.prop(s, "group", expand=True)
+        col.separator()
         col.prop(s, "feature", text="")
         f = _current_feature(s)
         if not f:
@@ -645,13 +646,32 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
 class IAB_PT_safety(_Base, bpy.types.Panel):
     bl_label = "Permissions"
     bl_parent_id = "IAB_PT_main"
-    bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
         p = link.prefs()
         col = self.layout.column()
         col.prop(p, "exec_policy")
         col.prop(p, "spend_policy")
+
+
+class IAB_PT_settings(_Base, bpy.types.Panel):
+    bl_label = "Settings"
+    bl_parent_id = "IAB_PT_main"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        p = link.prefs()
+        col = self.layout.column()
+        if not isinstance(p, bpy.types.AddonPreferences):
+            col.label(text="Install the extension to change settings")
+            return
+        col.prop(p, "auto_connect")
+        col.prop(p, "show_gallery")
+        col.separator()
+        col.label(text="3D, panoramas, mesh tools (fal):")
+        col.prop(p, "fal_key")
+        col.prop(p, "fal_base")
+        col.operator("iab.open_prefs", text="All preferences", icon='PREFERENCES')
 
 
 class IAB_PT_activity(_Base, bpy.types.Panel):
@@ -672,7 +692,7 @@ class IAB_PT_activity(_Base, bpy.types.Panel):
 CLASSES = (IAB_OT_copy_snippet, IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect,
            IAB_OT_generate, IAB_OT_cancel_job, IAB_OT_dismiss_job, IAB_OT_open_prefs,
            IAB_OT_pick_model, IAB_OT_set_org, IAB_OT_sign_in, IAB_OT_account_refresh, IAB_MT_orgs, IAB_MT_setup_more,
-           IAB_PT_setup_pop, IAB_PT_main, IAB_PT_account, IAB_PT_generate, IAB_PT_safety, IAB_PT_activity)
+           IAB_PT_setup_pop, IAB_PT_main, IAB_PT_account, IAB_PT_generate, IAB_PT_safety, IAB_PT_settings, IAB_PT_activity)
 
 
 def _auto():
