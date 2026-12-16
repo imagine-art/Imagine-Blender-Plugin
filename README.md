@@ -1,6 +1,39 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.6.1: the **Generations gallery** (`docs/gallery_v0.6.1.png`) is a landscape strip along the bottom of the
+**Status 2026-12-16:** v0.7.0 (with MCP 0.7.0). One plugin for macOS, Windows and Linux.
+- **Gallery: drag anywhere.**
+  - In the 3D view: onto a mesh (it becomes the texture), onto a camera (it becomes the background reference),
+    or onto the floor (planes stand up facing the viewer).
+  - Into other editors: the Shader Editor (an Image or Environment Texture node at the cursor), the Image
+    Editor, the Video Sequencer (a strip at that frame and channel) and the Outliner (adds it to the scene).
+  - Right-click a tile:
+    - add it to the scene;
+    - use it as input (image to 3D, image to video, edit, upscale, remove background);
+    - generate again;
+    - copy the prompt, show the file, or remove it from the gallery (the file is kept).
+  - The strip shrinks in short viewports.
+- **Safety:**
+  - Yes and No always answer the request on screen, never an older one.
+  - Approvals show everything: every uploaded file, the settings and the price, with "Read the full request" for
+    long code.
+  - Agent inputs must be images or videos (50 MB at most).
+  - ImagineArt spending follows the same "Agent generations" setting.
+  - Generation respects "Allow Online Access".
+- **Reliability:**
+  - A job is saved the moment it is submitted, and resumes when Blender starts again. A job that was never
+    submitted is marked failed: nothing was charged.
+  - Agents can cancel jobs.
+  - The CDN upload has a bounded timeout and one retry.
+  - Events wait while the link is down.
+  - Several open Blenders stay connected at once.
+- **Results live with the project:** downloads move beside the .blend (`imagineart/<kind>/`). Models can be
+  placed at a real-world height.
+- **Typed edit commands:** transform, material, add object, light, camera, keyframe, select, delete, frame range
+  (no Python, no prompt; one undo step each).
+- **New panel, "Connect your AI app":** the one-line setup command plus copy-paste config for Claude Desktop,
+  Cursor, Windsurf, Claude Code and Codex.
+
+**Earlier, v0.6.1:** the **Generations gallery** (`docs/gallery_v0.6.1.png`) is a landscape strip along the bottom of the
 viewport; scroll it sideways with the wheel, a trackpad swipe or by dragging its background. (0.6.0 had a
 side drawer.)
 - **Opening it:** a "Generations" button at the bottom right of every 3D viewport opens the strip with everything

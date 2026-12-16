@@ -277,17 +277,51 @@ def list_features(args):
     return {"features": [catalog.brief(f) for f in fs]}
 
 
+MAX_INPUT_MB = 50
+
+
+def check_media(files):
+    """Agent-supplied inputs are uploaded to the provider: only images and videos, only real files, size-capped."""
+    from . import jobs
+    for f in files:
+        if not os.path.isabs(f) or not os.path.isfile(f):
+            raise FileNotFoundError(f"not an existing absolute path: {f}")
+        ext = os.path.splitext(f)[1].lower()
+        if ext not in jobs.IMAGE_EXT | jobs.VIDEO_EXT:
+            raise ValueError(f"only image or video files can be sent as inputs, not {ext or 'this file'}: {f}")
+        if os.path.getsize(f) > MAX_INPUT_MB * 1024 * 1024:
+            raise ValueError(f"input over {MAX_INPUT_MB} MB: {f}")
+
+
+def approve_spend(args):
+    """args: {service, tool, arguments, cost?}: the user's Agent generations policy for spending outside this
+    plugin (an ImagineArt tool call). Reaching here means it was allowed (or the user said Yes)."""
+    return {"approved": True}
+
+
 def generate(args):
     """args: {feature, prompt?, source?: "viewport"|"camera", image_files?: [abs paths], params?: {field: value}}
     Starts the job and returns at once; poll job_status. Results land in the scene when done."""
     from . import jobs
     files = args.get("image_files") or []
-    for f in files:
-        if not os.path.isabs(f) or not os.path.isfile(f):
-            raise FileNotFoundError(f"not an existing absolute path: {f}")
+    check_media(files)
     jid = jobs.start(args["feature"], args.get("prompt", ""), files, args.get("source"), args.get("params"),
-                     origin="agent")
+                     origin="agent", place=args.get("place"))
     return {"job": jid, "status": jobs.jobs[jid]["status"]}
+
+
+def cancel_job(args):
+    """args: {job}: stop a running generation (the provider request is cancelled too)."""
+    from . import jobs
+    if args["job"] not in jobs.jobs:
+        raise KeyError(f"no job {args['job']}")
+    return {"job": args["job"], "cancelling": jobs.cancel(args["job"]), "status": jobs.jobs[args["job"]]["status"]}
+
+
+def resume_job(args):
+    """args: {job?}: poll again jobs that were running when Blender closed (all of them without job)."""
+    from . import jobs
+    return {"resumed": jobs.resume(args.get("job"))}
 
 
 def job_status(args):
@@ -309,9 +343,38 @@ def import_file(args):
         raise FileNotFoundError(f"not an existing absolute path: {f}")
     mode = args.get("as") or "auto"
     label = args.get("label") or os.path.basename(f)
+    m = mode if mode != "auto" else jobs.mode_for(f)
+    f = jobs.adopt(f, jobs.GROUP_OF.get(m, "tools"))
     imported = jobs.import_media([f], mode, label, "url")
     jid = jobs.add_item([f], mode, label, source=args.get("source", ""), imported=imported)
-    return {"item": jid, "imported": imported, "mode": jobs.item_mode(jobs.jobs[jid])}
+    return {"item": jid, "file": f, "imported": imported, "mode": jobs.item_mode(jobs.jobs[jid])}
+
+
+def capture(args):
+    """args: {what: viewport|camera|selection}: an input file for a generation (PNG, or GLB of the selected meshes)."""
+    from . import jobs
+    w = args.get("what", "viewport")
+    return {"file": jobs.export_selection() if w == "selection" else jobs.capture(w)}
+
+
+def ext_job_start(args):
+    """args: {label, prompt?, service?, tool?}: a running tile in the gallery for a generation done elsewhere."""
+    from . import jobs
+    return {"job": jobs.start_external(args.get("label") or args.get("tool") or "Generation", args.get("prompt", ""),
+                                       args.get("service", "ImagineArt"), args.get("tool", ""))}
+
+
+def ext_job_finish(args):
+    """args: {job, files: [abs paths], as?, place?: {target?, location?, height?} | false, error?}"""
+    from . import jobs
+    for f in args.get("files") or []:
+        if not os.path.isabs(f) or not os.path.isfile(f):
+            raise FileNotFoundError(f"not an existing absolute path: {f}")
+    if args["job"] not in jobs.jobs:
+        raise KeyError(f"no job {args['job']}")
+    j = jobs.finish_external(args["job"], args.get("files") or [], args.get("as") or "auto", args.get("place"),
+                             args.get("error"))
+    return jobs.public(j)
 
 
 def gallery(args):
@@ -333,12 +396,280 @@ def place_item(args):
     it = gallery.find_item(args["item"])
     if it is None:
         raise KeyError(f"no gallery item {args['item']!r}")
-    r = gallery.place(it, args.get("target"), args.get("location"))
+    r = gallery.place(it, args.get("target"), args.get("location"), -1, args.get("height"))
     _link.event("placed", item=it["id"], label=it["label"], by="agent", **r)
     return r
 
 
+# ---------------- typed edits (so agents rarely need Python; each is one undo step) ----------------
+def _obj(name):
+    o = bpy.data.objects.get(name)
+    if o is None:
+        near = [n for n in bpy.data.objects.keys() if name.lower() in n.lower()][:5]
+        raise KeyError(f"no object named {name!r}" + (f" (did you mean {near}?)" if near else ""))
+    return o
+
+
+def _vec3(v, what):
+    if v is None:
+        return None
+    if not (isinstance(v, (list, tuple)) and len(v) == 3):
+        raise ValueError(f"{what} must be [x, y, z]")
+    return [float(x) for x in v]
+
+
+def _color(c):
+    """#rrggbb (sRGB, as people pick colours) or [r, g, b] (linear) -> linear RGBA."""
+    if c is None:
+        return None
+    if isinstance(c, str):
+        h = c.lstrip("#")
+        if len(h) != 6:
+            raise ValueError("colour must be #rrggbb or [r, g, b]")
+        srgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        lin = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in srgb]
+        return (*lin, 1.0)
+    return (*[float(x) for x in c][:3], 1.0)
+
+
+def transform(args):
+    """args: {objects: [names], location?, rotation_deg?, scale? (number or [x,y,z]), relative?: bool}"""
+    import math
+    out = []
+    for n in args["objects"]:
+        o = _obj(n)
+        rel = bool(args.get("relative"))
+        loc = _vec3(args.get("location"), "location")
+        rot = _vec3(args.get("rotation_deg"), "rotation_deg")
+        sc = args.get("scale")
+        if loc:
+            o.location = [a + b for a, b in zip(o.location, loc)] if rel else loc
+        if rot:
+            r = [math.radians(x) for x in rot]
+            o.rotation_euler = [a + b for a, b in zip(o.rotation_euler, r)] if rel else r
+        if sc is not None:
+            v = [float(sc)] * 3 if isinstance(sc, (int, float)) else _vec3(sc, "scale")
+            o.scale = [a * b for a, b in zip(o.scale, v)] if rel else v
+        out.append({"name": o.name, "location": [round(x, 4) for x in o.location],
+                    "rotation_deg": [round(math.degrees(x), 3) for x in o.rotation_euler], "scale": [round(x, 4) for x in o.scale]})
+    return {"objects": out}
+
+
+def set_material(args):
+    """args: {objects: [names], material?: existing name to assign, color?, metallic?, roughness?, emission?: {color, strength},
+    alpha?, name?, slot?: index}: builds (or edits) a Principled material and assigns it."""
+    mats = []
+    for n in args["objects"]:
+        o = _obj(n)
+        if not hasattr(o.data, "materials"):
+            raise TypeError(f"{o.name} ({o.type}) cannot hold materials")
+        if args.get("material"):
+            m = bpy.data.materials.get(args["material"])
+            if m is None:
+                raise KeyError(f"no material named {args['material']!r}")
+        else:
+            m = bpy.data.materials.new(args.get("name") or f"{o.name} material")
+            m.use_nodes = True
+        b = next((x for x in m.node_tree.nodes if x.type == 'BSDF_PRINCIPLED'), None) if m.use_nodes else None
+        if b is not None:
+            if args.get("color") is not None:
+                b.inputs["Base Color"].default_value = _color(args["color"])
+            for key, sock in (("metallic", "Metallic"), ("roughness", "Roughness"), ("alpha", "Alpha")):
+                if args.get(key) is not None:
+                    b.inputs[sock].default_value = float(args[key])
+            e = args.get("emission")
+            if e:
+                b.inputs["Emission Color"].default_value = _color(e.get("color", "#ffffff"))
+                b.inputs["Emission Strength"].default_value = float(e.get("strength", 1.0))
+        slot = args.get("slot")
+        if slot is not None and slot < len(o.material_slots):
+            o.material_slots[slot].material = m
+        elif o.material_slots:
+            o.material_slots[0].material = m
+        else:
+            o.data.materials.append(m)
+        mats.append({"object": o.name, "material": m.name})
+    return {"assigned": mats}
+
+
+def add_object(args):
+    """args: {kind: cube|sphere|plane|cylinder|cone|torus|empty|text, name?, location?, rotation_deg?, size?: metres,
+    text?}: a new object without operators."""
+    import math
+    import bmesh
+    kind = args["kind"]
+    size = float(args.get("size", 1.0))
+    name = args.get("name") or kind.capitalize()
+    if kind == "empty":
+        o = bpy.data.objects.new(name, None)
+        o.empty_display_size = size / 2
+    elif kind == "text":
+        cu = bpy.data.curves.new(name, 'FONT')
+        cu.body = args.get("text", name)
+        cu.size = size
+        o = bpy.data.objects.new(name, cu)
+    else:
+        me = bpy.data.meshes.new(name)
+        bm = bmesh.new()
+        if kind == "cube":
+            bmesh.ops.create_cube(bm, size=size)
+        elif kind == "sphere":
+            bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=size / 2)
+        elif kind == "plane":
+            bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=size / 2)
+        elif kind in ("cylinder", "cone"):
+            bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=size / 2, radius2=0 if kind == "cone" else size / 2,
+                                  depth=size)
+        elif kind == "torus":
+            bm.free()
+            raise ValueError("torus: use exec for now")
+        else:
+            bm.free()
+            raise ValueError(f"unknown kind {kind!r}")
+        if kind != "plane":
+            for f in bm.faces:
+                f.smooth = kind in ("sphere",)
+        bm.to_mesh(me)
+        bm.free()
+        me.uv_layers.new(name="UVMap") if not me.uv_layers else None
+        o = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(o) if not bpy.context.collection else bpy.context.collection.objects.link(o)
+    if args.get("location"):
+        o.location = _vec3(args["location"], "location")
+    if args.get("rotation_deg"):
+        o.rotation_euler = [math.radians(x) for x in _vec3(args["rotation_deg"], "rotation_deg")]
+    return {"name": o.name, "type": o.type}
+
+
+def add_light(args):
+    """args: {type: point|sun|spot|area, name?, location?, rotation_deg?, energy? (W; sun: strength), color?, size?,
+    look_at?: [x,y,z]}"""
+    import math
+    t = args.get("type", "point").upper()
+    d = bpy.data.lights.new(args.get("name") or f"{t.title()} light", t)
+    if args.get("energy") is not None:
+        d.energy = float(args["energy"])
+    if args.get("color") is not None:
+        d.color = _color(args["color"])[:3]
+    if args.get("size") is not None and hasattr(d, "size"):
+        d.size = float(args["size"])
+    o = bpy.data.objects.new(d.name, d)
+    (bpy.context.collection or bpy.context.scene.collection).objects.link(o)
+    o.location = _vec3(args.get("location"), "location") or (0, 0, 3)
+    if args.get("rotation_deg"):
+        o.rotation_euler = [math.radians(x) for x in _vec3(args["rotation_deg"], "rotation_deg")]
+    if args.get("look_at"):
+        _aim(o, args["look_at"])
+    return {"name": o.name, "type": t, "energy": d.energy}
+
+
+def _aim(o, target):
+    from mathutils import Vector
+    d = Vector(_vec3(target, "look_at")) - o.location
+    o.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+
+
+def set_camera(args):
+    """args: {name?, location?, look_at?: [x,y,z], lens? (mm), make_active?: true}: edits the named camera, else the
+    scene camera, else creates one."""
+    sc = bpy.context.scene
+    o = bpy.data.objects.get(args["name"]) if args.get("name") else sc.camera
+    if o is None:
+        cd = bpy.data.cameras.new(args.get("name") or "Camera")
+        o = bpy.data.objects.new(cd.name, cd)
+        (bpy.context.collection or sc.collection).objects.link(o)
+        o.location = (7, -7, 4)
+        _aim(o, (0, 0, 1))
+    if o.type != 'CAMERA':
+        raise TypeError(f"{o.name} is not a camera")
+    if args.get("location"):
+        o.location = _vec3(args["location"], "location")
+    if args.get("look_at"):
+        _aim(o, args["look_at"])
+    if args.get("lens"):
+        o.data.lens = float(args["lens"])
+    if args.get("make_active", True):
+        sc.camera = o
+    return {"name": o.name, "location": [round(x, 4) for x in o.location], "lens": o.data.lens, "active": sc.camera == o}
+
+
+def delete(args):
+    """args: {objects: [names]}"""
+    gone = []
+    for n in args["objects"]:
+        o = _obj(n)
+        bpy.data.objects.remove(o, do_unlink=True)
+        gone.append(n)
+    return {"deleted": gone}
+
+
+def select(args):
+    """args: {objects: [names], active?: name, add?: bool}"""
+    if not args.get("add"):
+        for o in bpy.context.view_layer.objects:
+            o.select_set(False)
+    for n in args["objects"]:
+        _obj(n).select_set(True)
+    act = args.get("active") or (args["objects"][0] if args["objects"] else None)
+    if act:
+        bpy.context.view_layer.objects.active = _obj(act)
+    return {"selected": [o.name for o in bpy.context.selected_objects], "active": act}
+
+
+def keyframe(args):
+    """args: {object, property: location|rotation_euler|scale|<data path>, frame, value?: [..] or number, index?}
+    Sets the value (if given) and inserts a key at that frame."""
+    import math
+    o = _obj(args["object"])
+    prop = args["property"]
+    if args.get("value") is not None:
+        v = args["value"]
+        if prop == "rotation_euler" and isinstance(v, (list, tuple)):
+            v = [math.radians(x) for x in v]  # degrees in, like the other tools
+        if args.get("index") is not None:
+            getattr(o, prop)[int(args["index"])] = v
+        else:
+            o.path_resolve(prop)  # validates the path
+            setattr(o, prop, v) if "." not in prop else exec_path(o, prop, v)
+    ok = o.keyframe_insert(data_path=prop, frame=float(args["frame"]), index=int(args.get("index", -1)))
+    return {"object": o.name, "property": prop, "frame": args["frame"], "inserted": bool(ok)}
+
+
+def exec_path(o, path, v):
+    owner_path, attr = path.rsplit(".", 1)
+    setattr(o.path_resolve(owner_path), attr, v)
+
+
+def set_frame_range(args):
+    """args: {start?, end?, fps?, current?}"""
+    sc = bpy.context.scene
+    if args.get("start") is not None:
+        sc.frame_start = int(args["start"])
+    if args.get("end") is not None:
+        sc.frame_end = int(args["end"])
+    if args.get("fps") is not None:
+        sc.render.fps = int(args["fps"])
+    if args.get("current") is not None:
+        sc.frame_set(int(args["current"]))
+    return {"start": sc.frame_start, "end": sc.frame_end, "fps": sc.render.fps, "current": sc.frame_current}
+
+
 COMMANDS = {
+    "transform": (transform, "edit"),
+    "set_material": (set_material, "edit"),
+    "add_object": (add_object, "edit"),
+    "add_light": (add_light, "edit"),
+    "set_camera": (set_camera, "edit"),
+    "delete": (delete, "edit"),
+    "select": (select, "edit"),
+    "keyframe": (keyframe, "edit"),
+    "set_frame_range": (set_frame_range, "edit"),
+    "approve_spend": (approve_spend, "spend"),
+    "capture": (capture, "file"),
+    "ext_job_start": (ext_job_start, "file"),
+    "ext_job_finish": (ext_job_finish, "edit"),
+    "cancel_job": (cancel_job, "file"),
+    "resume_job": (resume_job, "file"),
     "gallery": (gallery, "read"),
     "place_item": (place_item, "edit"),
     "import_file": (import_file, "edit"),

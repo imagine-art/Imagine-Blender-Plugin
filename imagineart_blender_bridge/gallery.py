@@ -36,6 +36,7 @@ G = {"open": False, "filter": "all", "scroll": 0.0, "rects": {}, "hover": None, 
 _tex = {}  # raw preview path -> (mtime, GPUTexture)
 _budget = [4]
 _handles = []
+_other = []  # (space type, handle) for the drag ghost in other editors
 
 C_CARD = (0.075, 0.075, 0.078, 0.96)
 C_TILE = (0.13, 0.13, 0.14, 1.0)
@@ -264,7 +265,7 @@ def items():
     """Running jobs first, then finished results newest first, filtered."""
     out = []
     for j in reversed(list(jobs.jobs.values())):
-        if j.get("status") in ("done", "failed", "import failed"):
+        if j.get("status") in ("done", "failed", "import failed", "cancelled"):
             continue
         out.append({"id": j["id"], "label": j.get("label", ""), "kind": "running", "status": j.get("status", ""),
                     "created": j.get("created", time.time()), "group": j.get("group", "")})
@@ -292,7 +293,11 @@ def _visible_span(area, region):
     return x0, x1
 
 
-TILE = 118  # preview size in px at UI scale 1
+TILE = 118  # preview size in px at UI scale 1 (smaller in short viewports)
+
+
+def _tile(region, s):
+    return max(56.0, min(TILE, (region.height / s - 120) * 0.42))
 
 
 def layout(area, region):
@@ -306,7 +311,8 @@ def layout(area, region):
     L = {"s": s, "pill": (x1 - m - pill_w, m, pill_w, pill_h), "pill_label": label}
     if G["open"]:
         # a landscape strip tied to the bottom of the viewport, as wide as the visible view
-        h = 46 * s + TILE * s + 34 * s + 18 * s
+        L["tile"] = _tile(region, s)
+        h = 46 * s + L["tile"] * s + 34 * s + 18 * s
         L["drawer"] = (x0 + m, m, max(240 * s, (x1 - x0) - 2 * m), h)
     return L
 
@@ -326,8 +332,8 @@ def draw():
     else:
         _draw_pill(L, R)
     d = G["drag"]
-    if d and d.get("moving") and d.get("area") == area.as_pointer():
-        _draw_ghost(d, region, s)
+    if d and d.get("moving") and d.get("over", area.as_pointer()) == area.as_pointer() and d.get("win"):
+        _draw_ghost({**d, "mouse": (d["win"][0] - region.x, d["win"][1] - region.y)}, region, s)
     msg, t = G["flash"]
     if msg and time.time() - t < 3:
         px, py, pw, ph = L["pill"]
@@ -355,7 +361,7 @@ def _draw_pill(L, R):
         for j in range(2):
             _rrect((gx + i * (k + 2 * s), gy + j * (k + 2 * s), k, k), 1.5 * s, C_ACCENT if G["open"] else C_TEXT)
     _text(x + 38 * s, y + h / 2 - 5 * s, L["pill_label"], 13 * s, C_TEXT)
-    if any(j.get("status") not in ("done", "failed", "import failed") for j in jobs.jobs.values()):
+    if any(j.get("status") not in ("done", "failed", "import failed", "cancelled") for j in jobs.jobs.values()):
         _spinner(x + w - 12 * s, y + h - 8 * s, 3 * s, s * 0.6)
     R["pill"] = r
 
@@ -395,7 +401,7 @@ def _draw_drawer(L, R, area):
     _line([(ccx - k, ccy + k), (ccx + k, ccy - k)], C_DIM, 1.5)
     R["close"] = close
     hv = G["hover"]
-    foot = "Drag onto the scene or an object. Double-click adds it. Scroll for more."
+    foot = "Drag onto the scene, an object or another editor. Double-click adds it. Right-click for more."
     if hv and hv.startswith("tile:"):
         hit_ = G["tiles"].get(area.as_pointer(), {}).get(hv[5:])
         if hit_ and hit_[1]["kind"] != "running":
@@ -408,7 +414,7 @@ def _draw_drawer(L, R, area):
     gx0, gx1 = x + pad, x + w - pad
     g_bot, g_top = y + 14 * s, hy - 6 * s
     R["grid"] = (gx0, g_bot, gx1 - gx0, g_top - g_bot)
-    tw_ = TILE * s
+    tw_ = L["tile"] * s
     gap = 10 * s
     content = len(its) * (tw_ + gap) - gap
     view = gx1 - gx0
@@ -503,7 +509,7 @@ def draw_view():
     """POST_VIEW: outline the object a tile would land on."""
     d = G["drag"]
     ctx = bpy.context
-    if not d or not d.get("moving") or not ctx.area or d.get("area") != ctx.area.as_pointer():
+    if not d or not d.get("moving") or not ctx.area or d.get("over") != ctx.area.as_pointer():
         return
     name = d.get("target_obj")
     ob = bpy.data.objects.get(name) if name else None
@@ -558,7 +564,24 @@ def redraw_all():
 
 
 # ---------------- placing (shared with the agent command) ----------------
-def _ray(context, region, rv3d, mx, my):
+def _camera_near(context, region, rv3d, mx, my, radius_px=36):
+    """A camera drawn under the cursor (cameras have no surface for a ray to hit)."""
+    best, bd = None, radius_px * _scale()
+    for o in context.scene.objects:
+        if o.type != 'CAMERA' or not o.visible_get():
+            continue
+        p = view3d_utils.location_3d_to_region_2d(region, rv3d, o.matrix_world.translation)
+        if p is not None:
+            dist = math.hypot(p.x - mx, p.y - my)
+            if dist < bd:
+                best, bd = o, dist
+    return best
+
+
+def _ray(context, region, rv3d, mx, my, cameras=False):
+    cam = _camera_near(context, region, rv3d, mx, my) if cameras else None
+    if cam is not None:
+        return cam, cam.matrix_world.translation.copy(), Vector((0, 0, 1)), -1
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, (mx, my))
     d = view3d_utils.region_2d_to_vector_3d(region, rv3d, (mx, my))
     dg = context.evaluated_depsgraph_get()
@@ -578,6 +601,8 @@ def describe(item, ob):
         return "Set as world", True
     if k in ("image", "video") and ob is not None and ob.type == 'MESH':
         return f"Texture {ob.name}", True
+    if k in ("image", "video") and ob is not None and ob.type == 'CAMERA':
+        return f"Reference on camera {ob.name}", True
     if ob is not None:
         return f"Place on {ob.name}", True
     return "Place on the floor", True
@@ -629,9 +654,48 @@ def _move_to(names, loc):
             o.location += shift
 
 
-def place(item, target=None, location=None, face_index=-1):
+def _camera_reference(cam, path, movie):
+    """An image or video as the camera's background reference (seen through that camera)."""
+    d = cam.data
+    d.show_background_images = True
+    bg = d.background_images.new()
+    if movie:
+        clip = bpy.data.movieclips.load(path, check_existing=True)
+        bg.source, bg.clip = 'MOVIE_CLIP', clip
+    else:
+        bg.image = bpy.data.images.load(path, check_existing=True)
+    bg.alpha = 0.5
+    return len(d.background_images) - 1
+
+
+def _face(objs, toward):
+    """Stand planes upright, turned toward a point (the camera or the viewer)."""
+    for n in objs:
+        o = bpy.data.objects.get(n)
+        if o is None or o.parent is not None:
+            continue
+        d = Vector(toward) - o.matrix_world.translation
+        o.rotation_euler = (math.pi / 2, 0.0, math.atan2(d.x, -d.y))
+
+
+def _set_height(objs, height):
+    """Scale the new objects uniformly so they stand `height` metres tall (generated models arrive about 1 m)."""
+    roots = [bpy.data.objects[n] for n in objs if n in bpy.data.objects and bpy.data.objects[n].parent is None]
+    bpy.context.view_layer.update()
+    b = jobs._world_bounds([bpy.data.objects[n] for n in objs if n in bpy.data.objects])
+    if not b or b[1].z - b[0].z < 1e-6:
+        return None
+    k = float(height) / (b[1].z - b[0].z)
+    for o in roots:
+        o.scale *= k
+        o.location *= k  # scale about the origin; _move_to puts it back on its spot
+    return round(k, 4)
+
+
+def place(item, target=None, location=None, face_index=-1, height=None, toward=None):
     """Bring a gallery item into the scene. target: object name or None; location: world point or None (beside the
-    scene). Returns a short result dict. One undo step."""
+    scene); height: metres tall for models and planes; toward: point planes turn to face (default: the scene camera).
+    Returns a short result dict. One undo step."""
     k, mode, f = item["kind"], item["mode"], item["file"]
     ob = bpy.data.objects.get(target) if target else None
     if target and ob is None:
@@ -640,6 +704,8 @@ def place(item, target=None, location=None, face_index=-1):
     safety.checkpoint(f"Before ImagineArt place {item['label']}")
     if k == "environment":
         return {"did": "world", "made": jobs._set_world_hdri(f)}
+    if k in ("image", "video") and ob is not None and ob.type == 'CAMERA':
+        return {"did": "camera_reference", "camera": ob.name, "slot": _camera_reference(ob, f, k == "video")}
     if k in ("image", "video") and ob is not None and ob.type == 'MESH':
         slot = None
         if face_index >= 0 and face_index < len(ob.data.polygons):
@@ -651,15 +717,21 @@ def place(item, target=None, location=None, face_index=-1):
         bpy.context.view_layer.update()
         b = jobs._world_bounds([ob])
         location = Vector((((b[0].x + b[1].x) / 2), (b[0].y + b[1].y) / 2, b[1].z)) if b else ob.location
+    if k in ("image", "video") and location is not None:
+        cam = bpy.context.scene.camera
+        _face(objs, toward if toward is not None else (cam.matrix_world.translation if cam else Vector((0, -10, 1.6))))
+    scaled = _set_height(objs, height) if height else None
     if location is not None:
         _move_to(objs, Vector(location))
+    elif scaled:
+        jobs.place_beside_scene(objs)
     for o in bpy.context.selected_objects:
         o.select_set(False)
     for n in objs:
         bpy.data.objects[n].select_set(True)
     if objs:
         bpy.context.view_layer.objects.active = bpy.data.objects[objs[0]]
-    return {"did": "placed", "objects": objs}
+    return {"did": "placed", "objects": objs, **({"scale": scaled} if scaled else {})}
 
 
 def find_item(item_id):
@@ -669,6 +741,147 @@ def find_item(item_id):
 # ---------------- interaction ----------------
 def _region(area):
     return next(r for r in area.regions if r.type == 'WINDOW')
+
+
+def area_at(window, x, y):
+    for a in window.screen.areas:
+        if a.x <= x < a.x + a.width and a.y <= y < a.y + a.height:
+            return a
+    return None
+
+
+def _find_area(ptr):
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            if a.as_pointer() == ptr:
+                return w, a
+    return None, None
+
+
+def describe_area(item, area):
+    """What a drop on another editor would do (and whether it can)."""
+    k, t = item["kind"], area.type
+    if t == 'NODE_EDITOR':
+        tree = area.spaces[0].edit_tree
+        if tree is None:
+            return "Open a node tree first", False
+        if k in ("image", "video", "environment"):
+            kind = {"ShaderNodeTree": "Image Texture node", "CompositorNodeTree": "Image node",
+                    "GeometryNodeTree": "Image input node"}.get(tree.bl_idname)
+            if tree.bl_idname == "ShaderNodeTree" and (k == "environment" or getattr(area.spaces[0], "shader_type", "") == 'WORLD'):
+                kind = "Environment Texture node"
+            return (f"Add {kind}", True) if kind else ("This node editor takes no images", False)
+        return "Models go in the 3D view", False
+    if t == 'IMAGE_EDITOR':
+        return ("Show in the Image Editor", True) if k in ("image", "video", "environment") else ("Not an image", False)
+    if t == 'SEQUENCE_EDITOR':
+        return ("Add as a strip here", True) if k in ("image", "video") else ("Only images and videos", False)
+    if t == 'OUTLINER':
+        return "Add to the scene", True
+    return "Drop it on the 3D view or an editor", False
+
+
+def _node_drop(area, region, item, wx, wy):
+    sp = area.spaces[0]
+    tree = sp.edit_tree
+    k, f = item["kind"], item["file"]
+    vx, vy = region.view2d.region_to_view(wx - region.x, wy - region.y)
+    ui = bpy.context.preferences.system.ui_scale
+    img = bpy.data.images.load(f, check_existing=True)
+    if k == "video":
+        img.source = 'MOVIE'
+    if tree.bl_idname == "ShaderNodeTree":
+        env = k == "environment" or getattr(sp, "shader_type", "") == 'WORLD'
+        node = tree.nodes.new("ShaderNodeTexEnvironment" if env else "ShaderNodeTexImage")
+        node.image = img
+        if k == "video":
+            node.image_user.frame_duration = max(1, img.frame_duration)
+            node.image_user.use_auto_refresh = True
+    elif tree.bl_idname == "CompositorNodeTree":
+        node = tree.nodes.new("CompositorNodeImage")
+        node.image = img
+    elif tree.bl_idname == "GeometryNodeTree":
+        node = tree.nodes.new("GeometryNodeInputImage")
+        node.image = img
+    else:
+        raise TypeError("this node editor takes no images")
+    node.location = (vx / ui, vy / ui)
+    for n in tree.nodes:
+        n.select = False
+    node.select = True
+    tree.nodes.active = node
+    return {"did": "node", "tree": tree.name, "node": node.name, "image": img.name}
+
+
+def _sequencer_drop(area, region, item, wx, wy):
+    sc = bpy.context.scene
+    frame, channel = region.view2d.region_to_view(wx - region.x, wy - region.y)
+    ed = sc.sequence_editor_create()
+    strips = ed.strips if hasattr(ed, "strips") else ed.sequences  # B-21
+    ch, fr = max(1, int(channel)), int(round(frame))
+    if item["kind"] == "video":
+        st = strips.new_movie(item["label"][:60], item["file"], ch, fr)
+    else:
+        st = strips.new_image(item["label"][:60], item["file"], ch, fr)
+    return {"did": "strip", "strip": st.name, "channel": st.channel, "frame": st.frame_start}
+
+
+def _finish_in(area_ptr, item, wx, wy):
+    """Drop on whatever editor is under the cursor (runs from a timer after the release)."""
+    win, area = _find_area(area_ptr)
+    if area is None:
+        return None
+    if area.type == 'VIEW_3D':
+        reg = _region(area)
+        return _finish(area_ptr, item, "drop", wx - reg.x, wy - reg.y)
+    region = _region(area)
+    try:
+        from . import safety
+        with bpy.context.temp_override(window=win, area=area, region=region):
+            safety.checkpoint(f"Before ImagineArt {item['label']}")
+            if area.type == 'NODE_EDITOR':
+                r = _node_drop(area, region, item, wx, wy)
+            elif area.type == 'IMAGE_EDITOR':
+                img = bpy.data.images.load(item["file"], check_existing=True)
+                if item["kind"] == "video":
+                    img.source = 'MOVIE'
+                area.spaces[0].image = img
+                r = {"did": "image_editor", "image": img.name}
+            elif area.type == 'SEQUENCE_EDITOR':
+                r = _sequencer_drop(area, region, item, wx, wy)
+            elif area.type == 'OUTLINER':
+                r = place(item)
+            else:
+                return None
+            safety.checkpoint(f"ImagineArt: {item['label']}")
+        safety.log("gallery", "edit", True, f"{item['label']}: {r['did']}", "user")
+        link.event("placed", item=item["id"], label=item["label"], by="user", **r)
+        flash({"node": "Node added", "image_editor": "Shown in the Image Editor", "strip": "Strip added"}.get(r["did"], "Added to the scene"))
+    except Exception as e:
+        flash(f"Could not drop it there: {e}"[:90])
+    redraw_any()
+    return None
+
+
+def redraw_any():
+    wm = bpy.context.window_manager
+    if not wm:
+        return
+    for win in wm.windows:
+        for a in win.screen.areas:
+            a.tag_redraw()
+
+
+def draw_other():
+    """POST_PIXEL in non-3D editors: the dragged tile follows the cursor there too."""
+    d = G["drag"]
+    ctx = bpy.context
+    if not d or not d.get("moving") or ctx.area is None or d.get("over") != ctx.area.as_pointer() or ctx.region is None:
+        return
+    wx, wy = d["win"]
+    gpu.state.blend_set('ALPHA')
+    _draw_ghost({**d, "mouse": (wx - ctx.region.x, wy - ctx.region.y)}, ctx.region, _scale())
+    gpu.state.blend_set('NONE')
 
 
 def _finish(area_ptr, item, mode, mx, my):
@@ -681,8 +894,10 @@ def _finish(area_ptr, item, mode, mx, my):
     try:
         with bpy.context.temp_override(window=win, area=area, region=region):
             if mode == "drop":
-                ob, loc, nor, idx = _ray(bpy.context, region, area.spaces[0].region_3d, mx, my)
-                r = place(item, ob.name if ob else None, loc, idx)
+                rv3d = area.spaces[0].region_3d
+                ob, loc, nor, idx = _ray(bpy.context, region, rv3d, mx, my, cameras=item["kind"] in ("image", "video"))
+                eye = rv3d.view_matrix.inverted().translation
+                r = place(item, ob.name if ob else None, loc, idx, toward=eye)
             else:
                 r = place(item, None, None, -1)
             from . import safety
@@ -710,6 +925,103 @@ class IAB_OT_gallery_scroll(bpy.types.Operator):
         else:
             G["scroll"] = max(0.0, G["scroll"] + self.delta * (TILE + 10) * _scale())
         redraw_all()
+        return {'FINISHED'}
+
+
+USE_AS_INPUT = {  # what an image result can feed (user-started, so no approval prompt; the click is the approval)
+    "image": ["model3d.tripo_image", "model3d.trellis2", "video.seedance_i2v", "video.kling3_i2v", "image.edit_seedream5",
+              "tools.upscale_image", "tools.remove_bg"],
+}
+
+
+def _job(item_id):
+    return jobs.jobs.get(item_id) or {}
+
+
+class IAB_OT_gallery_action(bpy.types.Operator):
+    """Add this generation to the scene, use it as the input of a new one, or manage it"""
+    bl_idname = "iab.gallery_action"
+    bl_label = "Generation action"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    action: bpy.props.StringProperty()
+    item: bpy.props.StringProperty()
+    feature: bpy.props.StringProperty(default="")
+
+    def execute(self, context):
+        from . import catalog, platform_util, safety
+        it = find_item(self.item)
+        if it is None:
+            self.report({'WARNING'}, "That result is gone")
+            return {'CANCELLED'}
+        j = _job(self.item)
+        try:
+            if self.action == "add":
+                r = place(it)
+                flash("Added to the scene")
+            elif self.action == "input":
+                f = catalog.get(self.feature)
+                prompt = j.get("prompt", "") if f["inputs"].get("prompt_required") or f["inputs"].get("prompt") else ""
+                if f["inputs"].get("prompt_required") and not prompt:
+                    raise ValueError(f"{f['label']} needs a prompt; this result has none")
+                jobs.start(self.feature, prompt, [it["file"]], None, None, origin="user")
+                safety.log("generate", "spend", True, f"{f['label']} from {it['label']}", "user")
+                flash(f"{f['label']} started")
+            elif self.action == "again":
+                jobs.start(j["feature"], j.get("prompt", ""), [], None, None, origin="user")
+                flash(f"{j.get('label', 'Generation')} started again")
+            elif self.action == "copy_prompt":
+                context.window_manager.clipboard = j.get("prompt", "")
+                flash("Prompt copied")
+            elif self.action == "reveal":
+                platform_util.reveal(it["file"])
+            elif self.action == "hide":
+                j["hidden"] = True
+                jobs._save_history()
+                flash("Removed from the gallery (the file is kept)")
+        except Exception as e:
+            self.report({'WARNING'}, f"ImagineArt: {e}")
+            return {'CANCELLED'}
+        redraw_all()
+        return {'FINISHED'}
+
+
+class IAB_OT_gallery_menu(bpy.types.Operator):
+    """Right-click a generation for more"""
+    bl_idname = "iab.gallery_menu"
+    bl_label = "Generation"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        it = tile_item(context.area, G["hover"]) if context.area else None
+        if it is None:
+            return {'PASS_THROUGH'}
+        j = _job(it["id"])
+        from . import catalog
+
+        def draw(menu, ctx):
+            lay = menu.layout
+            op = lay.operator("iab.gallery_action", text="Add to the scene", icon='ADD')
+            op.action, op.item = "add", it["id"]
+            feats = [f for f in USE_AS_INPUT.get(it["kind"], []) if f in {x["id"] for x in catalog.features()}]
+            if feats:
+                lay.separator()
+                lay.label(text="Use as input (paid)")
+                for fid in feats:
+                    f = catalog.get(fid)
+                    o = lay.operator("iab.gallery_action", text=f["label"], icon='SHADERFX')
+                    o.action, o.item, o.feature = "input", it["id"], fid
+            if j.get("feature") and not j.get("inputs"):
+                o = lay.operator("iab.gallery_action", text="Generate again (paid)", icon='FILE_REFRESH')
+                o.action, o.item = "again", it["id"]
+            lay.separator()
+            if j.get("prompt"):
+                o = lay.operator("iab.gallery_action", text="Copy prompt", icon='COPYDOWN')
+                o.action, o.item = "copy_prompt", it["id"]
+            o = lay.operator("iab.gallery_action", text="Show the file", icon='FILEBROWSER')
+            o.action, o.item = "reveal", it["id"]
+            o = lay.operator("iab.gallery_action", text="Remove from the gallery", icon='X')
+            o.action, o.item = "hide", it["id"]
+        context.window_manager.popup_menu(draw, title=it["label"][:48], icon='IMAGE_DATA')
         return {'FINISHED'}
 
 
@@ -774,14 +1086,25 @@ class IAB_GT_gallery_hit(bpy.types.Gizmo):
         else:
             d["moving"] = d["moving"] or moved
             if d["moving"]:
-                inside = 0 <= px <= self.region.width and 0 <= py <= self.region.height
-                if inside and hit(self.area, px, py) is None:
-                    ob, loc, nor, idx = _ray(context, self.region, self.rv3d, px, py)
-                    d["target_obj"] = ob.name if ob else None
-                    d["target_text"], d["target_ok"] = describe(self.item, ob)
+                d["win"] = (event.mouse_x, event.mouse_y)
+                over = area_at(context.window, event.mouse_x, event.mouse_y)
+                d["over"] = over.as_pointer() if over else None
+                d["target_obj"] = None
+                if over is None:
+                    d["target_text"], d["target_ok"] = "Release over an editor", False
+                elif over.type == 'VIEW_3D':
+                    reg = _region(over)
+                    rx, ry = event.mouse_x - reg.x, event.mouse_y - reg.y
+                    if over == self.area and hit(self.area, rx, ry) is not None:
+                        d["target_text"], d["target_ok"] = "Release outside the gallery", False
+                    else:
+                        ob, loc, nor, idx = _ray(context, reg, over.spaces[0].region_3d, rx, ry,
+                                                 cameras=self.item["kind"] in ("image", "video"))
+                        d["target_obj"] = ob.name if ob else None
+                        d["target_text"], d["target_ok"] = describe(self.item, ob)
                 else:
-                    d["target_obj"], d["target_text"], d["target_ok"] = None, "Release outside the gallery", False
-        self.area.tag_redraw()
+                    d["target_text"], d["target_ok"] = describe_area(self.item, over)
+        redraw_any()
         return {'RUNNING_MODAL'}
 
     def exit(self, context, cancel):
@@ -800,10 +1123,9 @@ class IAB_GT_gallery_hit(bpy.types.Gizmo):
             G["filter"], G["scroll"] = self.action[7:], 0.0
         elif self.item is not None:
             ap, item = self.area.as_pointer(), self.item
-            if d["moving"]:
-                inside = 0 <= px <= self.region.width and 0 <= py <= self.region.height
-                if inside and hit(self.area, px, py) is None:
-                    bpy.app.timers.register(lambda: _finish(ap, item, "drop", px, py), first_interval=0.01)
+            if d["moving"] and d.get("target_ok") and d.get("over"):
+                over, (wx, wy) = d["over"], d["win"]
+                bpy.app.timers.register(lambda: _finish_in(over, item, wx, wy), first_interval=0.01)
             else:
                 last, t = G["last_click"]
                 G["last_click"] = (item["id"], time.time())
@@ -833,6 +1155,7 @@ class IAB_GGT_gallery(bpy.types.GizmoGroup):
         km.keymap_items.new("iab.gallery_scroll", 'WHEELUPMOUSE', 'PRESS').properties.delta = -1.0
         km.keymap_items.new("iab.gallery_scroll", 'WHEELDOWNMOUSE', 'PRESS').properties.delta = 1.0
         km.keymap_items.new("iab.gallery_scroll", 'TRACKPADPAN', 'ANY')
+        km.keymap_items.new("iab.gallery_menu", 'RIGHTMOUSE', 'PRESS')
         return km
 
     def setup(self, context):
@@ -841,7 +1164,7 @@ class IAB_GGT_gallery(bpy.types.GizmoGroup):
 
 def _tick():
     """Keep spinners moving and pick up new previews while the gallery is visible."""
-    if G["open"] or any(j.get("status") not in ("done", "failed", "import failed") for j in jobs.jobs.values()):
+    if G["open"] or any(j.get("status") not in ("done", "failed", "import failed", "cancelled") for j in jobs.jobs.values()):
         redraw_all()
     return 0.25
 
@@ -850,7 +1173,7 @@ def _menu(self, context):
     self.layout.operator("iab.gallery_toggle", text="ImagineArt Generations")
 
 
-CLASSES = (IAB_OT_gallery_scroll, IAB_OT_gallery_toggle, IAB_GT_gallery_hit, IAB_GGT_gallery)
+CLASSES = (IAB_OT_gallery_action, IAB_OT_gallery_menu, IAB_OT_gallery_scroll, IAB_OT_gallery_toggle, IAB_GT_gallery_hit, IAB_GGT_gallery)
 
 
 def register():
@@ -858,6 +1181,8 @@ def register():
         bpy.utils.register_class(c)
     _handles.append((bpy.types.SpaceView3D.draw_handler_add(draw, (), 'WINDOW', 'POST_PIXEL'), 'WINDOW'))
     _handles.append((bpy.types.SpaceView3D.draw_handler_add(draw_view, (), 'WINDOW', 'POST_VIEW'), 'WINDOW'))
+    for sp in (bpy.types.SpaceNodeEditor, bpy.types.SpaceImageEditor, bpy.types.SpaceSequenceEditor, bpy.types.SpaceOutliner):
+        _other.append((sp, sp.draw_handler_add(draw_other, (), 'WINDOW', 'POST_PIXEL')))
     bpy.types.VIEW3D_MT_view.append(_menu)
     if not bpy.app.background:
         bpy.app.timers.register(_tick, first_interval=0.5, persistent=True)
@@ -870,6 +1195,9 @@ def unregister():
     while _handles:
         h, rt = _handles.pop()
         bpy.types.SpaceView3D.draw_handler_remove(h, rt)
+    while _other:
+        sp, h = _other.pop()
+        sp.draw_handler_remove(h, 'WINDOW')
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
     _tex.clear()

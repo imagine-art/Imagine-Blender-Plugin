@@ -40,23 +40,36 @@ def state_dir():
     if sys.platform == "darwin":
         return os.path.expanduser("~/Library/Application Support/ImagineArtBlender")
     if os.name == "nt":
-        return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ImagineArtBlender")
-    return os.path.expanduser("~/.local/share/ImagineArtBlender")
+        return os.path.join(os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming"),
+                            "ImagineArtBlender")
+    # same rule as the MCP's config.js defaultStateDir
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "ImagineArtBlender")
+
+
+_outbox = []  # events made while the link was down; sent after the next welcome (last 100)
 
 
 def event(event_kind, /, **data):
-    """Blender -> agent: queued by the bridge until the agent reads blender_live_events."""
-    send({"type": "event", "kind": event_kind, "data": data})
+    """Blender -> agent: queued by the bridge until the agent reads blender_live_events. If the link is down the
+    event waits here and goes out on reconnect, so a finished job is never lost."""
+    msg = {"type": "event", "kind": event_kind, "data": data}
+    if not send(msg):
+        with _lock:
+            _outbox.append(msg)
+            del _outbox[:-100]
 
 
 def send(obj):
+    """True if it went out."""
     with _lock:
         s = state["sock"]
         if s:
             try:
                 s.sendall((json.dumps(obj, default=str) + "\n").encode())
+                return True
             except OSError:
                 pass
+    return False
 
 
 def _reader(port, token, info):
@@ -83,6 +96,14 @@ def _reader(port, token, info):
                     send({"type": "pong"})
                 elif t == "welcome":
                     state["bridge_protocol"] = m.get("protocol")
+                    with _lock:
+                        queued = _outbox[:]
+                        del _outbox[:]
+                    for q in queued:
+                        if not send(q):
+                            with _lock:
+                                _outbox.insert(0, q)
+                            break
                 elif t == "agent":
                     state["agent"] = {"active": bool(m.get("active")), "name": m.get("name") or ""}
                 elif "cmd" in m:

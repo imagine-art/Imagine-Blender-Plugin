@@ -53,16 +53,69 @@ def _checkpoint(label):
 
 
 def summary(cmd, args):
+    """Everything the user approves: code in full; for spending the service, model, prompt, every uploaded file,
+    every parameter and the price estimate."""
+    import json
+    import os
     if cmd == "exec":
         return args.get("code", "")
     if cmd == "generate":
-        bits = [f"Feature: {args.get('feature')}"]
+        from . import catalog
+        try:
+            f = catalog.get(args.get("feature"))
+            bits = [f"Model: {f['label']} ({args.get('feature')})"]
+            if f.get("price"):
+                bits.append(f"Cost: {f['price']}")
+            if f.get("mesh_input"):
+                bits.append("Uploads: the selected mesh (as GLB)")
+        except Exception:
+            bits = [f"Feature: {args.get('feature')}"]
         if args.get("prompt"):
             bits.append(f"Prompt: {args['prompt']}")
         if args.get("source"):
-            bits.append(f"Input: {args['source']}")
+            bits.append(f"Uploads: a capture of the {args['source']}")
+        for fp in args.get("image_files") or []:
+            bits.append(f"Uploads file: {fp}")
+        if args.get("params"):
+            bits.append("Settings: " + json.dumps(args["params"], default=str))
+        return "\n".join(bits)
+    if cmd == "approve_spend":
+        bits = [f"Service: {args.get('service', 'ImagineArt')} (your account's credits)", f"Tool: {args.get('tool')}"]
+        if args.get("cost"):
+            bits.append(f"Cost: {args['cost']}")
+        a = args.get("arguments") or {}
+        for k, v in a.items():
+            v = json.dumps(v, default=str) if not isinstance(v, str) else v
+            bits.append(f"{k}: {v}")
+        for fp in args.get("uploads") or []:
+            bits.append(f"Uploads file: {os.path.basename(fp)}")
         return "\n".join(bits)
     return f"{cmd} {args}"
+
+
+SHOW_LINES = 40
+
+
+def full_text_file(key):
+    """Write a pending request's full text to a file (so long code can be read before approving)."""
+    import os
+    p = pending.get(key)
+    if p is None:
+        return None
+    d = os.path.join(link.state_dir(), "requests")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"request_{key}.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(p["summary"])
+    return path
+
+
+def oldest():
+    """(key, request) the UI shows and answers: always the same one (the oldest)."""
+    if not pending:
+        return None, None
+    k = next(iter(pending))
+    return k, pending[k]
 
 
 def _run(cmd, args, kind, reply, origin):
@@ -75,10 +128,21 @@ def _run(cmd, args, kind, reply, origin):
             _checkpoint(cmd)
         reply(True, result)
         log(cmd, kind, True, origin=origin)
+        redraw()
+        return result
     except Exception as e:
         reply(False, {"error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc()})
         log(cmd, kind, False, f"{type(e).__name__}: {e}", origin)
     redraw()
+    return None
+
+
+def wrapped(text, width=100):
+    import textwrap
+    out = []
+    for line in text.strip().splitlines() or [""]:
+        out += textwrap.wrap(line, width, replace_whitespace=False, drop_whitespace=False) or [""]
+    return out
 
 
 def _ask_popup(kind, text):
@@ -86,15 +150,22 @@ def _ask_popup(kind, text):
         return  # no UI: a popup here ends the process (B-10); the request waits until it expires
     def draw(self, context):
         lay = self.layout
-        lay.label(text=f"An AI agent asks: {ASK_TEXT[kind]}")
-        lines = text.strip().splitlines()
-        for line in lines[:8]:
-            lay.label(text=line[:90])
-        if len(lines) > 8:
-            lay.label(text="... (full text in the ImagineArt sidebar)")
+        k, p = oldest()
+        if p is None:
+            lay.label(text="Already answered")
+            return
+        n = len(pending)
+        lay.label(text=f"An AI agent asks: {ASK_TEXT[p['kind']]}" + (f"  (1 of {n})" if n > 1 else ""))
+        lines = wrapped(p["summary"])
+        col = lay.column(align=True)
+        for line in lines[:SHOW_LINES]:
+            col.label(text=line)
+        if len(lines) > SHOW_LINES:
+            lay.label(text=f"{len(lines) - SHOW_LINES} more lines not shown here", icon='ERROR')
+            lay.operator("iab.request_full", text="Read the full request", icon='TEXT').key = k
         row = lay.row()
-        row.operator("iab.approve", text="Yes", icon='CHECKMARK')
-        row.operator("iab.deny", text="No", icon='CANCEL')
+        row.operator("iab.approve", text="Yes", icon='CHECKMARK').key = k
+        row.operator("iab.deny", text="No", icon='CANCEL').key = k
     try:
         wm = bpy.context.window_manager
         with bpy.context.temp_override(window=wm.windows[0]):
@@ -141,15 +212,24 @@ def handle(m):
 
 
 def decide(approve, key=None):
-    """Answer the oldest pending request (or key)."""
+    """Answer exactly the request the user saw (key). Without a key only when a single request is waiting, so a Yes
+    can never land on a different request than the one shown."""
     if not pending:
         return False
-    k = key if key in pending else next(iter(pending))
+    if key is None or key < 0:
+        if len(pending) != 1:
+            return False
+        key = next(iter(pending))
+    if key not in pending:
+        return False  # already answered or expired
+    k = key
     p = pending.pop(k)
-    link.event("approval", cmd=p["cmd"], kind=p["kind"], approved=bool(approve), summary=p["summary"][:300])
     if approve:
-        _run(p["cmd"], p["args"], p["kind"], p["reply"], p["origin"])
+        res = _run(p["cmd"], p["args"], p["kind"], p["reply"], p["origin"])
+        link.event("approval", request=k, cmd=p["cmd"], kind=p["kind"], approved=True, summary=p["summary"][:300],
+                   job=(res or {}).get("job") if isinstance(res, dict) else None)
     else:
+        link.event("approval", request=k, cmd=p["cmd"], kind=p["kind"], approved=False, summary=p["summary"][:300])
         p["reply"](False, {"error": "denied by the user in Blender"})
         log(p["cmd"], p["kind"], False, "denied by user", p["origin"])
     redraw()
@@ -162,7 +242,7 @@ def _expire():
         if time.time() - p["t0"] > limit:
             pending.pop(k)
             p["reply"](False, {"error": f"approval timed out after {int(limit)} s (nobody answered in Blender)"})
-            link.event("approval", cmd=p["cmd"], kind=p["kind"], approved=False, reason="timed out")
+            link.event("approval", request=k, cmd=p["cmd"], kind=p["kind"], approved=False, reason="timed out")
             log(p["cmd"], p["kind"], False, "approval timed out", p["origin"])
             redraw()
 

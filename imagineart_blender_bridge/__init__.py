@@ -137,18 +137,38 @@ class IAB_OT_approve(bpy.types.Operator):
     bl_idname = "iab.approve"
     bl_label = "Yes"
     bl_description = "Allow what the agent asked for (an undo step is saved first for edits)"
+    bl_options = {'INTERNAL'}
+    key: bpy.props.IntProperty(default=-1)
 
     def execute(self, context):
-        safety.decide(True)
+        if not safety.decide(True, self.key):
+            self.report({'WARNING'}, "That request was already answered or has expired")
         return {'FINISHED'}
 
 
 class IAB_OT_deny(bpy.types.Operator):
     bl_idname = "iab.deny"
     bl_label = "No"
+    bl_options = {'INTERNAL'}
+    key: bpy.props.IntProperty(default=-1)
 
     def execute(self, context):
-        safety.decide(False)
+        safety.decide(False, self.key)
+        return {'FINISHED'}
+
+
+class IAB_OT_request_full(bpy.types.Operator):
+    """Open the agent's full request in your text viewer before you answer"""
+    bl_idname = "iab.request_full"
+    bl_label = "Read the full request"
+    bl_options = {'INTERNAL'}
+    key: bpy.props.IntProperty(default=-1)
+
+    def execute(self, context):
+        from . import platform_util
+        path = safety.full_text_file(self.key)
+        if path:
+            platform_util.open_path(path)
         return {'FINISHED'}
 
 
@@ -224,12 +244,55 @@ class IAB_PT_main(_Base, bpy.types.Panel):
             row.operator("iab.disconnect" if (st["sock"] or st["want"]) else "iab.connect")
         if not jobs.fal_settings()[0]:
             col.label(text="Generation: add a fal key in Settings", icon='KEYINGSET')
-        running = [j for j in jobs.jobs.values() if j["status"] not in ("done", "failed", "import failed")]
+        running = [j for j in jobs.jobs.values() if j["status"] not in ("done", "failed", "import failed", "cancelled")]
         if running:
             col.label(text=f"{len(running)} generation(s) running", icon='SORTTIME')
         n = len(jobs.gallery_items())
         col.operator("iab.gallery_toggle", text=("Close generations" if gallery.G["open"] else f"Generations ({n})"),
                      icon='IMAGE_BACKGROUND')
+
+
+MCP_CMD = ["npx", "-y", "imagineart-blender-mcp"]
+SNIPPETS = {
+    "setup": "npx imagineart-blender-mcp setup --yes",
+    "json": json.dumps({"mcpServers": {"imagineart-blender": {"command": MCP_CMD[0], "args": MCP_CMD[1:]}}}, indent=2),
+    "claude_code": "claude mcp add --scope user imagineart-blender -- " + " ".join(MCP_CMD),
+    "codex": '[mcp_servers.imagineart-blender]\ncommand = "npx"\nargs = ["-y", "imagineart-blender-mcp"]\n',
+}
+
+
+class IAB_OT_copy_snippet(bpy.types.Operator):
+    """Copy this to the clipboard"""
+    bl_idname = "iab.copy_snippet"
+    bl_label = "Copy"
+    bl_options = {'INTERNAL'}
+    kind: bpy.props.StringProperty()
+
+    def execute(self, context):
+        context.window_manager.clipboard = SNIPPETS[self.kind]
+        self.report({'INFO'}, "Copied")
+        return {'FINISHED'}
+
+
+class IAB_PT_connect(_Base, bpy.types.Panel):
+    bl_label = "Connect your AI app"
+    bl_parent_id = "IAB_PT_main"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        col = self.layout.column()
+        _wrap(col, "Claude, Cursor, Codex, Windsurf and other MCP apps drive Blender through the imagineart-blender "
+                   "MCP server (needs Node.js).", 38, 4)
+        box = col.box()
+        box.label(text="Easiest: run once in a terminal", icon='CONSOLE')
+        box.label(text=SNIPPETS["setup"])
+        box.operator("iab.copy_snippet", text="Copy the command", icon='COPYDOWN').kind = "setup"
+        col.label(text="Or add it by hand:")
+        col.operator("iab.copy_snippet", text="Claude Desktop / Cursor / Windsurf (JSON)", icon='COPYDOWN').kind = "json"
+        col.operator("iab.copy_snippet", text="Claude Code (command)", icon='COPYDOWN').kind = "claude_code"
+        col.operator("iab.copy_snippet", text="Codex (config.toml)", icon='COPYDOWN').kind = "codex"
+        _wrap(col, "ChatGPT and claude.ai (web): add https://mcp.imagine.art as a connector for ImagineArt "
+                   "generation; driving Blender needs a desktop app.", 38, 4)
 
 
 class IAB_PT_approvals(_Base, bpy.types.Panel):
@@ -241,17 +304,23 @@ class IAB_PT_approvals(_Base, bpy.types.Panel):
         return bool(safety.pending)
 
     def draw(self, context):
-        p = next(iter(safety.pending.values()))
+        k, p = safety.oldest()
         col = self.layout.column()
         who = link.state["agent"]["name"] or "The agent"
-        col.label(text=f"{who} asks ({len(safety.pending)})", icon='QUESTION')
+        n = len(safety.pending)
+        col.label(text=f"{who} asks" + (f" (1 of {n})" if n > 1 else ""), icon='QUESTION')
         col.label(text=safety.ASK_TEXT[p["kind"]])
         box = col.box()
-        _wrap(box, p["summary"], 38, 25)
+        lines = safety.wrapped(p["summary"], 38)
+        for line in lines[:safety.SHOW_LINES]:
+            box.label(text=line)
+        if len(lines) > safety.SHOW_LINES:
+            box.label(text=f"{len(lines) - safety.SHOW_LINES} more lines", icon='ERROR')
+        col.operator("iab.request_full", text="Read the full request", icon='TEXT').key = k
         row = col.row()
         row.scale_y = 1.3
-        row.operator("iab.approve", text="Yes", icon='CHECKMARK')
-        row.operator("iab.deny", text="No", icon='CANCEL')
+        row.operator("iab.approve", text="Yes", icon='CHECKMARK').key = k
+        row.operator("iab.deny", text="No", icon='CANCEL').key = k
 
 
 class IAB_PT_generate(_Base, bpy.types.Panel):
@@ -355,9 +424,9 @@ class IAB_PT_activity(_Base, bpy.types.Panel):
             col.label(text=f"{a['t']} {a['origin']}  {a['cmd']}  {a['note']}"[:80], icon='CHECKMARK' if a["ok"] else 'ERROR')
 
 
-CLASSES = (IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect, IAB_OT_approve, IAB_OT_deny, IAB_OT_generate,
+CLASSES = (IAB_OT_request_full, IAB_OT_copy_snippet, IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect, IAB_OT_approve, IAB_OT_deny, IAB_OT_generate,
            IAB_OT_cancel_job,
-           IAB_PT_main, IAB_PT_approvals, IAB_PT_generate, IAB_PT_safety,
+           IAB_PT_main, IAB_PT_connect, IAB_PT_approvals, IAB_PT_generate, IAB_PT_safety,
            IAB_PT_settings, IAB_PT_activity)
 
 
@@ -371,14 +440,29 @@ def _auto():
     return None
 
 
+_last_active = [0.0]
+
+
+@bpy.app.handlers.persistent
+def _user_active(*_a):
+    """The user is working in this Blender: tell the bridge (at most every 10 s) so agents default to it."""
+    import time as _t
+    if _t.time() - _last_active[0] > 10 and link.state.get("status") == "connected":
+        _last_active[0] = _t.time()
+        link.send({"type": "active"})
+
+
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Scene.iab = bpy.props.PointerProperty(type=IAB_State)
     jobs.load_history()
     gallery.register()
+    bpy.app.timers.register(lambda: (jobs.resume(), None)[1], first_interval=2.0)  # jobs still running at last close
     _start_pump()
     bpy.app.timers.register(_auto, first_interval=1.0)
+    if _user_active not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_user_active)
 
 
 def unregister():
@@ -386,6 +470,8 @@ def unregister():
     for fn in (safety.pump, link._watch):
         if bpy.app.timers.is_registered(fn):
             bpy.app.timers.unregister(fn)
+    if _user_active in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(_user_active)
     gallery.unregister()
     del bpy.types.Scene.iab
     for c in reversed(CLASSES):

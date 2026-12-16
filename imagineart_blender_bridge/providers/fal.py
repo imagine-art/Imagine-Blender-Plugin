@@ -26,9 +26,18 @@ class FalClient:
         self.headers = {"Authorization": f"{auth_scheme} {key}"}
 
     def upload(self, path):
-        """A local file as a URL fal can read. On fal itself: its CDN (two steps, per the fal-client source).
-        Elsewhere (ImagineArt gateway, test servers) or if the upload fails: an inline data: URI."""
+        """A local file as a URL fal can read. On fal itself: its CDN (two steps, per the fal-client source), with a
+        bounded timeout and one retry (a stalled upload once hung for 60 s). Elsewhere (ImagineArt gateway, test
+        servers) or if both tries fail: an inline data: URI."""
         if self.base == DEFAULT_BASE:
+            for attempt in (1, 2):
+                url = self._cdn_upload(path)
+                if url:
+                    return url
+        return data_uri(path)
+
+    def _cdn_upload(self, path):
+        if True:
             try:
                 tok = request("POST", f"{REST}/storage/auth/token?storage_type=fal-cdn-v3", {}, self.headers, timeout=30)
                 with open(path, "rb") as f:
@@ -40,13 +49,11 @@ class FalClient:
                     "Authorization": f"{tok.get('token_type', 'Bearer')} {tok['token']}",
                     "Content-Type": mimetypes.guess_type(path)[0] or "application/octet-stream",
                     "X-Fal-File-Name": os.path.basename(path), "User-Agent": USER_AGENT})
-                with _u.urlopen(req, timeout=300, context=_CTX) as r:
-                    url = _json.loads(r.read()).get("access_url")
-                if url:
-                    return url
+                # about 60 s plus 1 s per 250 KB: a 3 MB image gets 72 s (it normally takes 4)
+                with _u.urlopen(req, timeout=60 + len(body) / 250_000, context=_CTX) as r:
+                    return _json.loads(r.read()).get("access_url")
             except Exception:
-                pass  # fall back to inline
-        return data_uri(path)
+                return None
 
     def submit(self, endpoint, args):
         r = request("POST", f"{self.base}/{endpoint.strip('/')}", args, self.headers, timeout=120)
@@ -70,10 +77,18 @@ class FalClient:
             except ProviderError:
                 pass
 
-    def run(self, endpoint, args, on_status=None, timeout=900, poll=1.5, should_stop=None):
-        """Blocking: submit, poll until done, return (submission, output)."""
+    def run(self, endpoint, args, on_status=None, timeout=900, poll=1.5, should_stop=None, on_submit=None):
+        """Blocking: submit, poll until done, return (submission, output). on_submit(sub) runs right after the
+        submit so the caller can save the request (a job then survives Blender closing)."""
         sub = self.submit(endpoint, args)
         sub.setdefault("endpoint", endpoint)
+        if on_submit:
+            on_submit(sub)
+        return self.wait(sub, on_status, timeout, poll, should_stop)
+
+    def wait(self, sub, on_status=None, timeout=900, poll=1.5, should_stop=None):
+        """Poll a submitted request until done: (submission, output). Also used to resume after a restart."""
+        endpoint = sub.get("endpoint", "")
         t0 = time.time()
         while True:
             if should_stop and should_stop():

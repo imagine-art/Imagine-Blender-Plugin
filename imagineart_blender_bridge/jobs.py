@@ -31,6 +31,28 @@ def fal_settings():
     return key, base
 
 
+def adopt(path, group):
+    """Files the agent downloaded into the state folder move into the project (beside the .blend, imagineart/<group>/)
+    so the work travels with the file. Returns the new path (never overwrites)."""
+    import shutil
+    dl = os.path.join(link.state_dir(), "downloads")
+    if not os.path.abspath(path).startswith(os.path.abspath(dl) + os.sep):
+        return path
+    d = os.path.join(output_dir(), group)
+    os.makedirs(d, exist_ok=True)
+    dest = os.path.join(d, os.path.basename(path))
+    base, ext = os.path.splitext(dest)
+    n = 1
+    while os.path.exists(dest):
+        dest = f"{base}_{n}{ext}"
+        n += 1
+    shutil.move(path, dest)
+    return dest
+
+
+GROUP_OF = {"model": "model3d", "image_plane": "image", "video_plane": "video", "hdri": "environment"}
+
+
 def output_dir():
     if bpy.data.filepath:
         return os.path.join(os.path.dirname(bpy.data.filepath), "imagineart")
@@ -132,9 +154,12 @@ def build_args(feature, prompt="", images=(), params=None, mesh=None, to_url=Non
     return args
 
 
-def start(feature_id, prompt="", image_files=(), source=None, params=None, origin="user", on_done=None):
+def start(feature_id, prompt="", image_files=(), source=None, params=None, origin="user", on_done=None, place=None):
     """Main thread. source: None | "viewport" | "camera" (captured now). Returns the job id."""
     feature = catalog.get(feature_id)
+    if not getattr(bpy.app, "online_access", True):
+        raise ProviderError("Blender is set to work offline: turn on Allow Online Access (Preferences > System > "
+                            "Network) to generate")
     key, base = fal_settings()
     if not key:
         raise ProviderError("no fal key: add it in ImagineArt > Settings")
@@ -152,7 +177,7 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
     job = {"id": jid, "feature": feature_id, "label": feature["label"], "group": feature["group"],
            "endpoint": feature["endpoint"], "prompt": prompt, "inputs": [os.path.basename(i) for i in images],
            "status": "queued", "origin": origin, "created": time.time(), "files": [], "imported": [],
-           "outdir": output_dir(), "error": None, "_on_done": on_done, "_stop": False}
+           "outdir": output_dir(), "error": None, "_on_done": on_done, "_stop": False, "place": place}
     with _lock:
         jobs[jid] = job
     threading.Thread(target=_worker, args=(job, feature, pending_args, key, base), daemon=True).start()
@@ -167,9 +192,12 @@ def phase(job, status):
 
 
 def cancel(jid):
+    """Ask a running job to stop (the provider request is cancelled too). True if it was running."""
     j = jobs.get(jid)
-    if j and j["status"] in ("queued", "uploading", "IN_QUEUE", "IN_PROGRESS"):
+    if j and j.get("status") not in TERMINAL and j.get("status") not in ("downloading", "downloaded"):
         j["_stop"] = True
+        return True
+    return False
 
 
 def data_uri_check(path):
@@ -190,9 +218,75 @@ def _worker(job, feature, pending_args, key, base):
                 phase(job, s)
             pos = st.get("queue_position")
             job["queue_position"] = pos
+        def on_submit(sub):
+            job["request_id"] = sub.get("request_id")
+            job["sub"] = {k: sub.get(k) for k in ("request_id", "status_url", "response_url", "cancel_url", "endpoint")}
+            _save_history()  # from here the job can be resumed after Blender closes
+
         sub, out = client.run(feature["endpoint"], args, on_status=on_status, timeout=feature.get("timeout", 900),
-                              should_stop=lambda: job["_stop"])
-        job["request_id"] = sub.get("request_id")
+                              should_stop=lambda: job["_stop"], on_submit=on_submit)
+        _collect(job, feature, out)
+    except Exception as e:
+        if job.get("_stop"):
+            job["error"] = "cancelled"
+            phase(job, "cancelled")
+        else:
+            job["error"] = f"{type(e).__name__}: {e}"
+            phase(job, "failed")
+    _done.put(job["id"])
+
+
+def _resume_worker(job, feature, key, base):
+    try:
+        client = FalClient(key, base)
+        phase(job, "resumed")
+
+        def on_status(s, st):
+            if s != job["status"]:
+                phase(job, s)
+        sub, out = client.wait(job["sub"], on_status=on_status, timeout=feature.get("timeout", 900),
+                               should_stop=lambda: job["_stop"])
+        _collect(job, feature, out)
+    except Exception as e:
+        if job.get("_stop"):
+            job["error"] = "cancelled"
+            phase(job, "cancelled")
+        else:
+            job["error"] = f"{type(e).__name__}: {e}"
+            phase(job, "failed")
+    _done.put(job["id"])
+
+
+TERMINAL = ("done", "failed", "import failed", "cancelled")
+
+
+def resume(jid=None):
+    """Main thread. Pick up jobs that were still running when Blender closed: those submitted to the provider are
+    polled again (their results still land); those never submitted are marked failed (nothing was charged)."""
+    key, base = fal_settings()
+    out = []
+    for j in list(jobs.values()):
+        if (jid and j["id"] != jid) or j.get("status") in TERMINAL or j.get("_thread"):
+            continue
+        try:
+            feature = catalog.get(j["feature"])
+        except KeyError:
+            continue
+        if j.get("sub") and key:
+            j["_stop"], j["_thread"] = False, True
+            j.setdefault("files", [])
+            threading.Thread(target=_resume_worker, args=(j, feature, key, base), daemon=True).start()
+            out.append(j["id"])
+        elif not j.get("sub"):
+            j["error"] = "Blender closed before this job was submitted (nothing was charged)"
+            phase(j, "failed")
+            j["finished"] = time.time()
+    _save_history()
+    return out
+
+
+def _collect(job, feature, out):
+    if True:
         urls = []
         for path in [feature["output"]["path"], *feature["output"].get("extra", [])]:
             v = _get(out, path)
@@ -222,10 +316,6 @@ def _worker(job, feature, pending_args, key, base):
         phase(job, "downloaded")
         if out.get("seed") is not None:
             job["seed"] = out.get("seed")
-    except Exception as e:
-        job["error"] = f"{type(e).__name__}: {e}"
-        phase(job, "failed")
-    _done.put(job["id"])
 
 
 # ---------------- main thread: bring results into the scene ----------------
@@ -346,7 +436,57 @@ def import_media(files, mode, label, tag, place=True):
 
 def _import(job):
     feature = catalog.get(job["feature"])
-    return import_media(job["files"], feature.get("import", "file"), job["label"], job["id"][-6:])
+    mode = feature.get("import", "file")
+    if job.get("place"):  # generate-and-place in one call
+        from . import gallery
+        p = job["place"]
+        first = {"id": job["id"], "label": job["label"], "kind": KIND.get(mode, "file"), "mode": mode, "file": job["files"][0]}
+        r = gallery.place(first, p.get("target"), p.get("location"), -1, p.get("height"))
+        job["placed"] = r
+        rest = import_media(job["files"][1:], mode, job["label"], job["id"][-6:]) if job["files"][1:] else []
+        return (r.get("objects") or [r.get("material") or r.get("camera") or "world"]) + rest
+    return import_media(job["files"], mode, job["label"], job["id"][-6:])
+
+
+def start_external(label, prompt="", service="ImagineArt", tool="", origin="agent"):
+    """A generation running outside this plugin (an ImagineArt tool the agent called): a running tile in the gallery
+    until finish_external."""
+    jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    jobs[jid] = {"id": jid, "feature": "", "label": label, "group": "", "endpoint": f"{service}:{tool}", "prompt": prompt,
+                 "inputs": [], "status": "generating", "origin": origin, "created": time.time(), "files": [],
+                 "imported": [], "outdir": output_dir(), "error": None, "service": service}
+    _save_history()
+    return jid
+
+
+def finish_external(jid, files, mode="auto", place=None, error=None):
+    """Main thread: the external job's results (local files) join the project and the scene."""
+    job = jobs[jid]
+    job["finished"] = time.time()
+    if error or not files:
+        job["error"] = error or "no files came back"
+        phase(job, "failed")
+        link.event("job_failed", job=jid, feature=job["endpoint"], status="failed", error=job["error"])
+        _save_history()
+        return job
+    m = mode if mode != "auto" else mode_for(files[0])
+    files = [adopt(f, GROUP_OF.get(m, "tools")) for f in files]
+    job.update(files=files, mode=m, group=GROUP_OF.get(m, "tools"))
+    if place is False:
+        job["imported"] = []
+    elif place:
+        from . import gallery
+        first = {"id": jid, "label": job["label"], "kind": KIND.get(m, "file"), "mode": m, "file": files[0]}
+        r = gallery.place(first, place.get("target"), place.get("location"), -1, place.get("height"))
+        job["placed"] = r
+        job["imported"] = r.get("objects") or []
+    else:
+        job["imported"] = import_media(files, m, job["label"], jid[-6:])
+    phase(job, "done")
+    link.event("job_done", job=jid, feature=job["endpoint"], status="done", imported=job["imported"], files=files,
+               placed=job.get("placed"))
+    _save_history()
+    return job
 
 
 def add_item(files, mode, label, source="", origin="agent", imported=None, thumb=None):
@@ -376,7 +516,7 @@ def gallery_items():
     """Finished results, newest first: {id, label, kind, mode, file, thumb_src, origin, prompt, created}."""
     out = []
     for j in reversed(list(jobs.values())):
-        if j.get("status") != "done" or not j.get("files"):
+        if j.get("status") != "done" or not j.get("files") or j.get("hidden"):
             continue
         f = j["files"][0]
         if not os.path.isfile(f):
