@@ -3,7 +3,7 @@
 <img src="docs/logo_256.png" width="128" alt="ImagineArt for Blender logo">
 
 
-**Status 2026-12-16:** v0.13.0 (with MCP 0.13.0, protocol 7): redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
+**Status 2026-12-16:** v0.13.1 (with MCP 0.13.1, protocol 7): redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
 - **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
   - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
   - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
