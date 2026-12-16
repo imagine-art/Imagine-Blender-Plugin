@@ -14,7 +14,7 @@ import uuid
 
 import bpy
 
-from . import catalog, link
+from . import catalog, link, paths
 from .providers import ProviderError, data_uri, download
 from .providers.fal import DEFAULT_BASE as FAL_BASE, FalClient
 
@@ -431,6 +431,11 @@ def _import_plane(path, coll_name):
         raise RuntimeError("this Blender has no image-as-plane importer (needs 4.2 or newer)")
     op(files=[{"name": os.path.basename(path)}], directory=os.path.dirname(path) + os.sep)
     new = [o for o in bpy.data.objects if o not in before]
+    for o in new:
+        for slot in o.material_slots:
+            for n in (slot.material.node_tree.nodes if slot.material and slot.material.node_tree else []):
+                if n.type == 'TEX_IMAGE':
+                    paths.relink(n.image)
     coll = _collection(coll_name)
     for o in new:
         for c in list(o.users_collection):
@@ -440,7 +445,7 @@ def _import_plane(path, coll_name):
 
 
 def _set_world_hdri(path):
-    img = bpy.data.images.load(path, check_existing=True)
+    img = paths.load_image(path)
     w = bpy.data.worlds.new(f"ImagineArt {os.path.splitext(os.path.basename(path))[0]}")
     w.use_nodes = True
     nt = w.node_tree
@@ -524,7 +529,7 @@ def import_media(files, mode, label, tag, place=True):
             out += r["objects"]
         elif m in ("image_plane", "video_plane"):
             if bpy.app.background:
-                bpy.data.images.load(f, check_existing=True)
+                paths.load_image(f)
                 out.append(f"image:{os.path.basename(f)}")
             else:
                 out += _import_plane(f, "ImagineArt images" if m == "image_plane" else "ImagineArt videos")

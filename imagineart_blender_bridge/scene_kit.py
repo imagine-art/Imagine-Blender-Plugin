@@ -17,11 +17,13 @@ import os
 import bpy
 from mathutils import Vector
 
+from . import paths
+
 MODES = ("material", "backdrop", "cutout", "sound")
 
 
 def _image(path):
-    return bpy.data.images.load(path, check_existing=True)
+    return paths.load_image(path)
 
 
 def _new_material(name):
@@ -185,6 +187,7 @@ def add_sound(path, frame=None, label=""):
     fr = int(sc.frame_current if frame is None else frame)
     top = max([s.channel for s in strips] + [0])
     st = strips.new_sound((label or os.path.splitext(os.path.basename(path))[0])[:60], path, min(128, top + 1), fr)
+    paths.relink_strip(st)
     a, b = st.frame_final_start, st.frame_final_end
     for ch in range(1, st.channel):  # the lowest channel that is free over the strip's length
         if not any(s.channel == ch and s != st and s.frame_final_start < b and s.frame_final_end > a for s in strips):

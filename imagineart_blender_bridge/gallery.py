@@ -27,7 +27,7 @@ from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
-from . import jobs, link, thumbs
+from . import jobs, link, paths, thumbs
 
 FILTERS = [("all", "All"), ("image", "Images"), ("video", "Video"), ("model", "3D"), ("environment", "Worlds"),
            ("audio", "Sound")]
@@ -616,7 +616,7 @@ def describe(item, ob):
 
 
 def _apply_texture(ob, path, movie, slot_index=None, label=""):
-    img = bpy.data.images.load(path, check_existing=True)
+    img = paths.load_image(path)
     mat = bpy.data.materials.new(f"ImagineArt {label or os.path.basename(path)}"[:63])
     mat.use_nodes = True
     nt = mat.node_tree
@@ -667,10 +667,10 @@ def _camera_reference(cam, path, movie):
     d.show_background_images = True
     bg = d.background_images.new()
     if movie:
-        clip = bpy.data.movieclips.load(path, check_existing=True)
+        clip = paths.load_clip(path)
         bg.source, bg.clip = 'MOVIE_CLIP', clip
     else:
-        bg.image = bpy.data.images.load(path, check_existing=True)
+        bg.image = paths.load_image(path)
     bg.alpha = 0.5
     return len(d.background_images) - 1
 
@@ -797,7 +797,7 @@ def _node_drop(area, region, item, wx, wy):
     k, f = item["kind"], item["file"]
     vx, vy = region.view2d.region_to_view(wx - region.x, wy - region.y)
     ui = bpy.context.preferences.system.ui_scale
-    img = bpy.data.images.load(f, check_existing=True)
+    img = paths.load_image(f)
     if k == "video":
         img.source = 'MOVIE'
     if tree.bl_idname == "ShaderNodeTree":
@@ -835,6 +835,7 @@ def _sequencer_drop(area, region, item, wx, wy):
         st = strips.new_sound(item["label"][:60], item["file"], ch, fr)
     else:
         st = strips.new_image(item["label"][:60], item["file"], ch, fr)
+    paths.relink_strip(st)
     return {"did": "strip", "strip": st.name, "channel": st.channel, "frame": st.frame_start}
 
 
@@ -854,7 +855,7 @@ def _finish_in(area_ptr, item, wx, wy):
             if area.type == 'NODE_EDITOR':
                 r = _node_drop(area, region, item, wx, wy)
             elif area.type == 'IMAGE_EDITOR':
-                img = bpy.data.images.load(item["file"], check_existing=True)
+                img = paths.load_image(item["file"])
                 if item["kind"] == "video":
                     img.source = 'MOVIE'
                 area.spaces[0].image = img
