@@ -141,6 +141,12 @@ def build_args(feature, prompt="", images=(), params=None, mesh=None, to_url=Non
         args[field] = uris if inp.get("images") else uris[0]
     elif inp.get("image_required"):
         raise ValueError(f"{feature['label']} needs an input image")
+    params = dict(params or {})
+    videos = params.pop("_video_files", None)
+    if videos:
+        if not inp.get("videos"):
+            raise ValueError(f"{feature['label']} takes no video input")
+        args[inp["videos"]] = [to_url(p) for p in videos]
     if inp.get("mesh"):
         if not mesh:
             raise ValueError(f"{feature['label']} needs a mesh (select one)")
@@ -155,7 +161,8 @@ def build_args(feature, prompt="", images=(), params=None, mesh=None, to_url=Non
     return args
 
 
-def start(feature_id, prompt="", image_files=(), source=None, params=None, origin="user", on_done=None, place=None):
+def start(feature_id, prompt="", image_files=(), source=None, params=None, origin="user", on_done=None, place=None,
+          extra=None):
     """Main thread. source: None | "viewport" | "camera" (captured now). Returns the job id."""
     feature = catalog.get(feature_id)
     if not getattr(bpy.app, "online_access", True):
@@ -184,7 +191,7 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
            "endpoint": feature["endpoint"], "prompt": prompt, "inputs": [os.path.basename(i) for i in images],
            "status": "queued", "origin": origin, "created": time.time(), "files": [], "imported": [],
            "outdir": output_dir(), "error": None, "_on_done": on_done, "_stop": False, "place": place,
-           "input_paths": list(images), "params": dict(params or {})}  # for Retry
+           "input_paths": list(images), "params": dict(params or {}), **(extra or {})}  # input_paths: for Retry
     with _lock:
         jobs[jid] = job
     if on_ia:
@@ -584,6 +591,8 @@ def import_media(files, mode, label, tag, place=True):
 
 
 def _import(job):
+    if job.get("no_import"):  # Studio rounds: results stay in Studio and the gallery until the user places one
+        return []
     feature = catalog.get(job["feature"])
     mode = feature.get("import", "file")
     from . import scene_kit

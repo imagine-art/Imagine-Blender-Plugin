@@ -37,7 +37,7 @@ def _image(t):
     w, h = img.size
     if not w or not h:
         raise RuntimeError("image has no size")
-    k = SIZE / max(w, h)
+    k = min(1.0, t.get("size", SIZE) / max(w, h))  # Studio asks for larger previews than the gallery
     img.scale(max(1, round(w * k)), max(1, round(h * k)))
     if img.is_float:
         scene = bpy.context.scene

@@ -43,7 +43,7 @@ def get(fid):
 
 
 def in_group(group):
-    return [f for f in features() if f["group"] == group]
+    return [f for f in features() if f["group"] == group and not f.get("hidden")]
 
 
 def brief(f):

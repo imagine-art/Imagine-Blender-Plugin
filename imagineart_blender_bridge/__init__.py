@@ -16,7 +16,7 @@ import textwrap
 import bpy
 import bpy.utils.previews
 
-from . import account, catalog, commands, gallery, jobs, link, safety
+from . import account, catalog, commands, gallery, jobs, link, safety, studio
 from .providers import ProviderError
 
 link.PACKAGE = __package__
@@ -134,6 +134,13 @@ class IAB_State(bpy.types.PropertyGroup):
                                        description="Which ImagineArt model makes it (empty: ImagineArt's default)")
     aspect_e: bpy.props.EnumProperty(name="Aspect", items=lambda self, ctx: _values_items(self, "aspect_values"))
     duration_e: bpy.props.EnumProperty(name="Duration", items=lambda self, ctx: _values_items(self, "duration_values"))
+    studio_prompt: bpy.props.StringProperty(name="Look", default="",
+                                            description="What the camera view should become, e.g. a photoreal street at dusk")
+    studio_count: bpy.props.IntProperty(name="Results", default=1, min=1, max=4,
+                                        description="Images per Render frame")
+    studio_shot_model: bpy.props.StringProperty(name="Shot model", default="")
+    studio_model: bpy.props.StringProperty(name="Model", default="")
+    studio_motion: bpy.props.StringProperty(name="Motion", default="", description="How the picked image should move")
     distance_m: bpy.props.FloatProperty(name="Distance", default=40.0, min=0.1, soft_max=1000, unit='LENGTH',
                                         description="How far behind the camera's view the backdrop stands")
 
@@ -352,8 +359,10 @@ class IAB_PT_main(_Base, bpy.types.Panel):
             col.popover("IAB_PT_setup_pop", text="Set up an AI app", icon='HELP')
         _draw_jobs(col)
         n = len(jobs.gallery_items())
-        col.operator("iab.gallery_toggle", text=("Close generations" if gallery.G["open"] else f"Generations ({n})"),
+        row = col.row(align=True)
+        row.operator("iab.gallery_toggle", text=("Close generations" if gallery.G["open"] else f"Generations ({n})"),
                      icon='IMAGE_BACKGROUND')
+        row.operator("iab.studio_open", text="Studio", icon='WINDOW')
 
 
 class IAB_OT_open_prefs(bpy.types.Operator):
@@ -878,6 +887,7 @@ def register():
     bpy.types.Scene.iab = bpy.props.PointerProperty(type=IAB_State)
     jobs.load_history()
     gallery.register()
+    studio.register()
     bpy.app.timers.register(lambda: (jobs.resume(), None)[1], first_interval=2.0)  # jobs still running at last close
     _start_pump()
     bpy.app.timers.register(_auto, first_interval=1.0)
@@ -892,6 +902,7 @@ def unregister():
             bpy.app.timers.unregister(fn)
     if _user_active in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_user_active)
+    studio.unregister()
     gallery.unregister()
     del bpy.types.Scene.iab
     if _icons["coll"] is not None:

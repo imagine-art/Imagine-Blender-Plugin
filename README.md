@@ -3,7 +3,7 @@
 <img src="docs/logo_256.png" width="128" alt="ImagineArt for Blender logo">
 
 
-**Status 2026-12-16:** v0.12.0 (with MCP 0.12.0, protocol 7): redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
+**Status 2026-12-16:** v0.13.0 (with MCP 0.13.0, protocol 7): redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
 - **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
   - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
   - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
@@ -151,6 +151,11 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16 (0.13.0): ImagineArt Studio, a live viewer beside the 3D view (owner: "like a octane real time renderer
+  so it acts like a thing that works with the user", "not really auto generate", "push the entire blender scene as a
+  ref to seedance with prompt", "it should feel like a panel thats frm within blender"). The view follows the camera
+  for free; Render Frame and Render Shot run only when pressed. Render Shot sends a playblast as `video_url` to a
+  model that takes a reference video (read live from ImagineArt; default seedance-2.5-draft).
 - 2026-12-16 (0.12.0): Blender works on its own (sign in, account, Generate without an AI app; the plugin starts the
   connection itself); expired sign-ins say "Sign in again"; "Set it up for me" runs the setup; the Generate button
   shows the credit cost measured from the last run (owner: "generate needs to show credits costs which can change

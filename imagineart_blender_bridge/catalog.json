@@ -75,6 +75,43 @@
    "model_kind": "video"
   },
   {
+   "id": "ia.shot",
+   "group": "video",
+   "provider": "imagineart",
+   "tool": "generate_video",
+   "endpoint": "imagineart/generate_video",
+   "label": "Shot from the scene (ImagineArt)",
+   "description": "The scene's animation (a playblast) as the motion reference for a video model, with a prompt and optional look images.",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true,
+    "images": "image_url",
+    "max_images": 3,
+    "videos": "video_url"
+   },
+   "knobs": {
+    "aspect": "aspect_ratio",
+    "duration": "duration"
+   },
+   "duration_is_string": true,
+   "aspect_values": [
+    "16:9",
+    "9:16",
+    "1:1"
+   ],
+   "defaults": {
+    "model": "seedance-2.5-draft"
+   },
+   "output": {
+    "ext": ".mp4"
+   },
+   "import": "video_plane",
+   "price": "ImagineArt credits",
+   "timeout": 1800,
+   "model_kind": "video_ref",
+   "hidden": true
+  },
+  {
    "id": "ia.enhance",
    "group": "tools",
    "provider": "imagineart",

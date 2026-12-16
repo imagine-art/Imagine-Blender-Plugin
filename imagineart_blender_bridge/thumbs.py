@@ -37,7 +37,7 @@ def request(items):
             src = it.get("thumb_src") or it["file"]
             kind = "image" if it.get("thumb_src") else it["kind"]
             _busy.add(it["id"])
-            todo.append({"id": it["id"], "kind": kind, "src": src, "out": paths(it)[0]})
+            todo.append({"id": it["id"], "kind": kind, "src": src, "out": paths(it)[0], **({"size": it["size"]} if it.get("size") else {})})
     if todo:
         threading.Thread(target=_run, args=(todo, bpy.app.binary_path), daemon=True).start()
     return len(todo)
