@@ -1,8 +1,8 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.1.0. The extension builds and validates on Blender 5.2.2. Its commands are tested from the
-MCP repo, with a background Blender answering through the bridge. The UI (N panel, viewport screenshot, auto connect)
-has not been tried in a real session yet.
+**Status 2026-12-16:** v0.1.1. Tested live in the Blender 5.2.2 UI on a real show asset: info, exec, viewport
+screenshot and save_version all work. The connection now reconnects by itself after a bridge restart (retries every
+3 s until you press Disconnect). The background-Blender tests in the MCP repo pass.
 
 The Blender side of `imagineart-blender-mcp` (sibling repo). It's a Blender
 extension that connects **out** to the local bridge (127.0.0.1) and runs the MCP's commands on Blender's main thread.
@@ -14,6 +14,7 @@ Blender itself opens no port.
 2. In Blender, go to Edit > Preferences > Get Extensions > (menu) Install from Disk and pick the zip.
 3. Go to Preferences > System > Network and turn on **Allow Online Access**. Blender blocks every add-on socket without
    it, even this one, which is local only.
+   For a one-off session you can instead start Blender with `--online-mode`.
 4. Start the bridge from Claude (`blender_status` or `blender_bridge_start`). Then in the 3D viewport, open the
    sidebar (N) > ImagineArt > Connect.
 
@@ -35,3 +36,5 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
 ## Decisions log
 - 2026-12-16: Split from the MCP into its own repo. The protocol is shared, so change both repos together.
 - 2026-12-16: Dial out over TCP with JSON lines and a token hello. It honours Blender's Allow Online Access setting.
+- 2026-12-16 (0.1.1): Connect means "stay connected" and retries every 3 s. The first real pilot found the link stayed
+  down after a bridge restart.

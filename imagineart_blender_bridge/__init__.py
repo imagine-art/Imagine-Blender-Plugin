@@ -20,7 +20,7 @@ import bpy
 
 PROTOCOL = 1
 _q = queue.Queue()
-_state = {"sock": None, "thread": None, "status": "disconnected", "error": "", "stop": False}
+_state = {"sock": None, "thread": None, "status": "disconnected", "error": "", "stop": False, "want": False}
 _lock = threading.Lock()
 
 
@@ -163,7 +163,7 @@ def _pump():
                        "traceback": traceback.format_exc()})
     except queue.Empty:
         pass
-    return None if _state["stop"] else 0.05
+    return 0.05 if _state.get("want", True) else None
 
 
 # ---------------- socket thread ----------------
@@ -203,7 +203,30 @@ def _reader(port, token, info):
         _state["status"] = "disconnected"
 
 
+RETRY_S = 3.0
+
+
 def connect():
+    """User intent: stay connected. Retries every RETRY_S while wanted (bridge restarts, late bridge start)."""
+    _state["want"] = True
+    msg = _start()
+    if not bpy.app.timers.is_registered(_watch):
+        bpy.app.timers.register(_watch, first_interval=RETRY_S, persistent=True)
+    return msg
+
+
+def _watch():
+    """Main-thread timer: reconnect when the link dropped and the user has not pressed Disconnect."""
+    if not _state.get("want"):
+        return None
+    t = _state.get("thread")
+    if _state["sock"] is None and not (t and t.is_alive()):
+        _state["status"] = "reconnecting"
+        _start()
+    return RETRY_S
+
+
+def _start():
     if _state["sock"]:
         return "already connected"
     if not getattr(bpy.app, "online_access", True):
@@ -226,6 +249,7 @@ def connect():
 
 
 def disconnect():
+    _state["want"] = False
     _state["stop"] = True
     with _lock:
         if _state["sock"]:
@@ -276,7 +300,7 @@ class IAB_PT_panel(bpy.types.Panel):
         col.label(text=f"Status: {_state['status']}")
         if _state["error"]:
             col.label(text=_state["error"][:80], icon='ERROR')
-        col.operator("iab.disconnect" if _state["sock"] else "iab.connect")
+        col.operator("iab.disconnect" if (_state["sock"] or _state.get("want")) else "iab.connect")
 
 
 CLASSES = (IAB_Prefs, IAB_OT_connect, IAB_OT_disconnect, IAB_PT_panel)
