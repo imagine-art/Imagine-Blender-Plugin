@@ -15,7 +15,7 @@ import types
 
 import bpy
 
-PROTOCOL = 3
+PROTOCOL = 4
 RETRY_S = 3.0
 PACKAGE = __package__
 
@@ -96,6 +96,8 @@ def _reader(port, token, info):
                     send({"type": "pong"})
                 elif t == "welcome":
                     state["bridge_protocol"] = m.get("protocol")
+                    from . import account
+                    account.state.update(status="idle", dirty=True)  # reload the account on (re)connect
                     with _lock:
                         queued = _outbox[:]
                         del _outbox[:]
@@ -104,6 +106,9 @@ def _reader(port, token, info):
                             with _lock:
                                 _outbox.insert(0, q)
                             break
+                elif t == "account":
+                    from . import account
+                    account.on_answer(m)
                 elif t == "agent":
                     state["agent"] = {"active": bool(m.get("active")), "name": m.get("name") or ""}
                 elif "cmd" in m:

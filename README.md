@@ -1,6 +1,12 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.7.0 (with MCP 0.7.0). One plugin for macOS, Windows and Linux.
+**Status 2026-12-16:** v0.8.0 (with MCP 0.8.0, protocol 4). One plugin for macOS, Windows and Linux.
+- **ImagineArt account panel** (sidebar > ImagineArt > ImagineArt account): shows which ImagineArt organization
+  (personal account or a team) spends the credits and keeps the generations, a menu to switch it, and its credit
+  balance. Blender asks the local bridge, which uses the MCP's sign-in: the token never enters Blender. A switch
+  is also sent to the agent as an event.
+
+**Earlier, v0.7.0:**
 - **Gallery: drag anywhere.**
   - In the 3D view: onto a mesh (it becomes the texture), onto a camera (it becomes the background reference),
     or onto the floor (planes stand up facing the viewer).
@@ -131,6 +137,8 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16: an organization switch in the side panel. Owner: "i need option on the side panel to change the org
+  too". The first real sign-in showed ImagineArt defaults to the organization last used, which can be a team's.
 - 2026-12-16: the gallery is a landscape strip tied to the bottom of the viewport that scrolls sideways. Owner:
   "the library should be landscape tied to the bottom screne and u can scroll thru it". Supersedes the side drawer.
 - 2026-12-16: a generations gallery in the viewport with drag and drop. Owner: "there should be a panel or

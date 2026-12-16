@@ -15,7 +15,7 @@ import textwrap
 
 import bpy
 
-from . import catalog, commands, gallery, jobs, link, safety
+from . import account, catalog, commands, gallery, jobs, link, safety
 from .providers import ProviderError
 
 link.PACKAGE = __package__
@@ -252,6 +252,82 @@ class IAB_PT_main(_Base, bpy.types.Panel):
                      icon='IMAGE_BACKGROUND')
 
 
+class IAB_OT_set_org(bpy.types.Operator):
+    """Spend credits and save generations in this ImagineArt organization"""
+    bl_idname = "iab.set_org"
+    bl_label = "Use this organization"
+    bl_options = {'INTERNAL'}
+    org_id: bpy.props.StringProperty()
+    org_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        if not account.request("set_org", self.org_id):
+            self.report({'WARNING'}, "ImagineArt: connect first")
+            return {'CANCELLED'}
+        safety.log("organization", "spend", True, f"switched to {self.org_name}"[:120], "user")
+        return {'FINISHED'}
+
+
+class IAB_OT_account_refresh(bpy.types.Operator):
+    """Reload your ImagineArt organizations and credit balance"""
+    bl_idname = "iab.account_refresh"
+    bl_label = "Refresh"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        if not account.request("get"):
+            self.report({'WARNING'}, "ImagineArt: connect first")
+        return {'FINISHED'}
+
+
+class IAB_MT_orgs(bpy.types.Menu):
+    bl_idname = "IAB_MT_orgs"
+    bl_label = "Organization"
+
+    def draw(self, context):
+        col = self.layout.column()
+        for o in account.state["orgs"]:
+            op = col.operator("iab.set_org", text=o["name"] + (f"  ({o['role']})" if o.get("role") else ""),
+                              icon='CHECKBOX_HLT' if o.get("current") else 'CHECKBOX_DEHLT')
+            op.org_id, op.org_name = o["id"], o["name"]
+
+
+class IAB_PT_account(_Base, bpy.types.Panel):
+    bl_label = "ImagineArt account"
+    bl_parent_id = "IAB_PT_main"
+
+    def draw(self, context):
+        col = self.layout.column()
+        a = account.state
+        if link.state["status"] != "connected":
+            col.label(text="Connect to see your account", icon='UNLINKED')
+            return
+        account.maybe_refresh()
+        if a["signed_in"] is None:
+            col.label(text="Loading..." if a["status"] == "loading" else "Not loaded", icon='SORTTIME')
+            if a["status"] == "error":
+                _wrap(col, a["error"], 38, 3)
+            col.operator("iab.account_refresh", icon='FILE_REFRESH')
+            return
+        if not a["signed_in"]:
+            col.label(text="Not signed in to ImagineArt", icon='USER')
+            _wrap(col, "Ask your AI app to sign in to ImagineArt (imagineart_login); the sign-in opens in your browser.", 38, 4)
+            col.operator("iab.account_refresh", icon='FILE_REFRESH')
+            return
+        cur = account.current()
+        col.label(text="Organization (credits and generations):")
+        row = col.row(align=True)
+        row.menu("IAB_MT_orgs", text=(cur["name"] if cur else "Pick an organization"), icon='COMMUNITY')
+        row.operator("iab.account_refresh", text="", icon='FILE_REFRESH')
+        if a["status"] == "switching":
+            col.label(text="Switching...", icon='SORTTIME')
+        elif a["status"] == "error":
+            _wrap(col, a["error"], 38, 3)
+        bt = account.balance_text()
+        if bt:
+            col.label(text=bt, icon='FUND')
+
+
 MCP_CMD = ["npx", "-y", "imagineart-blender-mcp"]
 SNIPPETS = {
     "setup": "npx imagineart-blender-mcp setup --yes",
@@ -426,7 +502,8 @@ class IAB_PT_activity(_Base, bpy.types.Panel):
 
 CLASSES = (IAB_OT_request_full, IAB_OT_copy_snippet, IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect, IAB_OT_approve, IAB_OT_deny, IAB_OT_generate,
            IAB_OT_cancel_job,
-           IAB_PT_main, IAB_PT_connect, IAB_PT_approvals, IAB_PT_generate, IAB_PT_safety,
+           IAB_OT_set_org, IAB_OT_account_refresh, IAB_MT_orgs,
+           IAB_PT_main, IAB_PT_account, IAB_PT_connect, IAB_PT_approvals, IAB_PT_generate, IAB_PT_safety,
            IAB_PT_settings, IAB_PT_activity)
 
 

@@ -258,4 +258,8 @@ def pump():
         handle(m)
     jobs.pump()
     _expire()
+    from . import account
+    if account.state["dirty"]:
+        account.state["dirty"] = False
+        redraw()
     return 0.05
