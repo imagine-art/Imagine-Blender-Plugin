@@ -334,7 +334,7 @@ class IAB_PT_account(_Base, bpy.types.Panel):
             _wrap(col, a["error"], 38, 3)
         bt = account.balance_text()
         if bt:
-            col.label(text=bt, icon='FUND')
+            col.label(text=bt)
 
 
 MCP_CMD = ["npx", "-y", "imagineart-blender-mcp"]
