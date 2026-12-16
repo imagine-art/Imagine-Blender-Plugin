@@ -15,7 +15,7 @@ import types
 
 import bpy
 
-PROTOCOL = 5
+PROTOCOL = 6
 RETRY_S = 3.0
 PACKAGE = __package__
 

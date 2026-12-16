@@ -111,6 +111,234 @@
    "timeout": 900
   },
   {
+   "id": "ia.texture",
+   "group": "material",
+   "provider": "imagineart",
+   "tool": "generate_image",
+   "endpoint": "imagineart/generate_image",
+   "label": "Texture to material (ImagineArt)",
+   "description": "A seamless, tileable texture from a prompt (optionally a reference photo), applied as a material to the selected meshes at a real-world tile size (place.tile, metres per repeat; default 1). Roughness and bump come from its tones. No UVs needed.",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true,
+    "images": "image_url",
+    "max_images": 2
+   },
+   "prompt_template": "{prompt}, seamless tileable texture, flat orthographic top-down view, even diffuse lighting, no shadows, no perspective, no objects, fills the whole frame",
+   "defaults": {
+    "aspect_ratio": "1:1"
+   },
+   "output": {
+    "ext": ".png"
+   },
+   "import": "material",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
+   "id": "ia.backdrop",
+   "group": "environment",
+   "provider": "imagineart",
+   "tool": "generate_image",
+   "endpoint": "imagineart/generate_image",
+   "label": "Backdrop plate (ImagineArt)",
+   "description": "A wide background plate on a self-lit card parented to the scene camera, filling its frame at a distance (place.distance, metres; default 40). Casts no shadows. Matches the camera's aspect if you pass aspect_ratio.",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true,
+    "images": "image_url",
+    "max_images": 2
+   },
+   "prompt_template": "{prompt}, wide background plate photographed at eye level, distant scenery only, nothing in the foreground, no people in the foreground",
+   "knobs": {
+    "aspect": "aspect_ratio"
+   },
+   "aspect_values": [
+    "16:9",
+    "21:9",
+    "4:3",
+    "3:2",
+    "1:1",
+    "9:16"
+   ],
+   "defaults": {
+    "aspect_ratio": "16:9"
+   },
+   "output": {
+    "ext": ".png"
+   },
+   "import": "backdrop",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
+   "id": "ia.sky",
+   "group": "environment",
+   "provider": "imagineart",
+   "tool": "generate_image",
+   "endpoint": "imagineart/generate_image",
+   "label": "Sky / 360 world (ImagineArt)",
+   "description": "A 2:1 equirectangular panorama set as the world (lighting and reflections, kept the previous world). For sharper HDR lighting use environment.panorama on fal.",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true
+   },
+   "prompt_template": "{prompt}, 360 degree equirectangular panorama, full spherical sky and horizon, seamless left and right edges, no text",
+   "defaults": {
+    "model": "flux-3",
+    "aspect_ratio": "2:1"
+   },
+   "output": {
+    "ext": ".png"
+   },
+   "import": "hdri",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
+   "id": "ia.cutout",
+   "group": "cutout",
+   "provider": "imagineart",
+   "tool": "generate_image",
+   "endpoint": "imagineart/generate_image",
+   "label": "Cutout card (ImagineArt)",
+   "description": "Generates one subject (a person, tree, prop), removes its background, and stands it on an upright card of a real-world height (place.height, metres; default 1.7) at the 3D cursor or place.location, turning to face the camera.",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true,
+    "images": "image_url",
+    "max_images": 2
+   },
+   "prompt_template": "{prompt}, one subject, whole figure in frame from top to bottom, isolated on a plain flat light grey background, even soft light, no cast shadow",
+   "knobs": {
+    "aspect": "aspect_ratio"
+   },
+   "aspect_values": [
+    "3:4",
+    "2:3",
+    "9:16",
+    "1:1",
+    "4:3"
+   ],
+   "defaults": {
+    "aspect_ratio": "3:4"
+   },
+   "chain": [
+    {
+     "tool": "remove_background",
+     "arg": "image_url",
+     "label": "removing background"
+    }
+   ],
+   "output": {
+    "ext": ".png"
+   },
+   "import": "cutout",
+   "price": "ImagineArt credits (two steps)",
+   "timeout": 1200
+  },
+  {
+   "id": "ia.cutout_image",
+   "group": "cutout",
+   "provider": "imagineart",
+   "tool": "remove_background",
+   "endpoint": "imagineart/remove_background",
+   "label": "Cutout from image (ImagineArt)",
+   "description": "Removes the background of an existing image and stands it on a card (place.height, place.location), facing the camera.",
+   "inputs": {
+    "image": "image_url",
+    "image_required": true
+   },
+   "output": {
+    "ext": ".png"
+   },
+   "import": "cutout",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
+   "id": "ia.music",
+   "group": "audio",
+   "provider": "imagineart",
+   "tool": "generate_music",
+   "endpoint": "imagineart/generate_music",
+   "status_tool": "fetch_music_status",
+   "label": "Music (ImagineArt)",
+   "description": "A music track (genre, mood, instruments in the prompt), 1 to 90 s, placed as a sound strip in the Sequencer at the current frame (place.frame).",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true
+   },
+   "knobs": {
+    "duration": "duration"
+   },
+   "duration_values": [
+    "10",
+    "15",
+    "30",
+    "60",
+    "90"
+   ],
+   "defaults": {
+    "duration": 15,
+    "variation": "music"
+   },
+   "output": {
+    "ext": ".mp3"
+   },
+   "import": "sound",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
+   "id": "ia.sfx",
+   "group": "audio",
+   "provider": "imagineart",
+   "tool": "generate_sound_effect",
+   "endpoint": "imagineart/generate_sound_effect",
+   "label": "Sound effect (ImagineArt)",
+   "description": "Foley, ambience, impacts or loops, 0.5 to 22 s (params.loop for a seamless loop), placed as a sound strip at the current frame (place.frame).",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true
+   },
+   "knobs": {
+    "duration": "duration"
+   },
+   "duration_values": [
+    "2",
+    "5",
+    "10",
+    "22"
+   ],
+   "output": {
+    "ext": ".mp3"
+   },
+   "import": "sound",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
+   "id": "ia.speech",
+   "group": "audio",
+   "provider": "imagineart",
+   "tool": "generate_speech",
+   "endpoint": "imagineart/generate_speech",
+   "status_tool": "fetch_music_status",
+   "label": "Voiceover (ImagineArt)",
+   "description": "Text to speech (up to 5000 characters; [whispers], [excited] style tags allowed). params.voice picks a stock voice. Placed as a sound strip at the current frame (place.frame).",
+   "inputs": {
+    "prompt": "text",
+    "prompt_required": true
+   },
+   "output": {
+    "ext": ".mp3"
+   },
+   "import": "sound",
+   "price": "ImagineArt credits",
+   "timeout": 900
+  },
+  {
    "id": "image.seedream5",
    "group": "image",
    "label": "Seedream 5 Pro",

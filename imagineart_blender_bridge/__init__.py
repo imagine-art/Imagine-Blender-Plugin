@@ -99,6 +99,12 @@ class IAB_State(bpy.types.PropertyGroup):
     seed: bpy.props.IntProperty(name="Seed", default=-1, min=-1, description="-1 = random")
     negative: bpy.props.StringProperty(name="Avoid", default="")
     extra: bpy.props.StringProperty(name="Extra JSON", default="", description='More provider fields, e.g. {"steps": 30}')
+    tile_m: bpy.props.FloatProperty(name="Tile size", default=1.0, min=0.01, soft_max=20, unit='LENGTH',
+                                    description="Real-world size one repeat of the texture covers")
+    height_m: bpy.props.FloatProperty(name="Height", default=1.7, min=0.01, soft_max=50, unit='LENGTH',
+                                      description="How tall the cutout card stands")
+    distance_m: bpy.props.FloatProperty(name="Distance", default=40.0, min=0.1, soft_max=1000, unit='LENGTH',
+                                        description="How far behind the camera's view the backdrop stands")
 
 
 def _wrap(col, text, width=38, limit=40):
@@ -193,7 +199,10 @@ class IAB_OT_generate(bpy.types.Operator):
                 params.update(json.loads(s.extra))
             files = [bpy.path.abspath(s.image_file)] if s.source == "file" and s.image_file else []
             src = s.source if s.source in ("viewport", "camera") else None
-            jid = jobs.start(s.feature, s.prompt.strip(), files, src, params, origin="user")
+            mode = f.get("import")
+            place = ({"tile": s.tile_m} if mode == "material" else {"height": s.height_m} if mode == "cutout"
+                     else {"distance": s.distance_m} if mode == "backdrop" else None)
+            jid = jobs.start(s.feature, s.prompt.strip(), files, src, params, origin="user", place=place)
             safety.log("generate", "spend", True, f"{f['label']} started", "user")
             self.report({'INFO'}, f"ImagineArt: {f['label']} started ({jid})")
         except (ProviderError, ValueError, KeyError, OSError, RuntimeError) as e:
@@ -406,7 +415,7 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
     def draw(self, context):
         s = context.scene.iab
         col = self.layout.column()
-        col.row().prop(s, "group", expand=True)
+        col.prop(s, "group")
         col.prop(s, "feature")
         try:
             f = catalog.get(s.feature) if s.feature else None
@@ -430,6 +439,19 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
             col.label(text=f"Input: selected mesh ({n} selected)", icon='MESH_DATA' if n else 'ERROR')
         if f.get("license"):
             _wrap(col, f"Licence: {f['license']}", 38, 2)
+        mode = f.get("import")
+        if mode == "material":
+            n = len([o for o in context.selected_objects if o.type == 'MESH'])
+            col.label(text=f"Applies to the selected meshes ({n})", icon='MATERIAL' if n else 'ERROR')
+            col.prop(s, "tile_m")
+        elif mode == "cutout":
+            col.label(text="Stands at the 3D cursor, facing the camera", icon='IMAGE_RGB_ALPHA')
+            col.prop(s, "height_m")
+        elif mode == "backdrop":
+            col.label(text="Fills the scene camera's view", icon='OUTLINER_OB_CAMERA' if context.scene.camera else 'ERROR')
+            col.prop(s, "distance_m")
+        elif mode == "sound":
+            col.label(text=f"Sequencer, at frame {context.scene.frame_current}", icon='SOUND')
         if "aspect" in knobs:
             col.prop(s, "aspect", text=f"Aspect ({', '.join(f.get('aspect_values', [])[:4])})")
         if "duration" in knobs:

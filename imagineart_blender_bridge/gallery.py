@@ -29,8 +29,9 @@ from mathutils import Vector
 
 from . import jobs, link, thumbs
 
-FILTERS = [("all", "All"), ("image", "Images"), ("video", "Video"), ("model", "3D"), ("environment", "Worlds")]
-KIND_LABEL = {"image": "Image", "video": "Video", "model": "3D", "environment": "World", "file": "File"}
+FILTERS = [("all", "All"), ("image", "Images"), ("video", "Video"), ("model", "3D"), ("environment", "Worlds"),
+           ("audio", "Sound")]
+KIND_LABEL = {"image": "Image", "video": "Video", "model": "3D", "environment": "World", "audio": "Sound", "file": "File"}
 G = {"open": False, "filter": "all", "scroll": 0.0, "rects": {}, "hover": None, "drag": None, "last_click": (None, 0.0),
      "flash": ("", 0.0), "tiles": {}}
 _tex = {}  # raw preview path -> (mtime, GPUTexture)
@@ -239,6 +240,10 @@ def _icon(kind, cx, cy, k, col):
         _line([(cx, cy), (cx, cy - k)], col, 1.5)
     elif kind == "video":
         _fill([(cx - k * 0.45, cy - k * 0.6), (cx + k * 0.65, cy), (cx - k * 0.45, cy + k * 0.6)], col)
+    elif kind == "audio":  # a few waveform bars
+        for i, hh in enumerate((0.35, 0.7, 1.0, 0.55, 0.85, 0.4, 0.6)):
+            x = cx + (i - 3) * k * 0.28
+            _line([(x, cy - k * hh * 0.8), (x, cy + k * hh * 0.8)], col, 2.0)
     elif kind == "environment":
         pts = [(cx + k * math.cos(2 * math.pi * i / 36), cy + k * math.sin(2 * math.pi * i / 36)) for i in range(36)]
         _line(pts, col, 1.5, closed=True)
@@ -273,7 +278,7 @@ def items():
         out.append(it)
     f = G["filter"]
     if f != "all":
-        grp = {"image": "image", "video": "video", "model": "model3d", "environment": "environment"}[f]
+        grp = {"image": "image", "video": "video", "model": "model3d", "environment": "environment", "audio": "audio"}[f]
         out = [i for i in out if i["kind"] == f or (i["kind"] == "running" and i.get("group") == grp)]
     return out
 
@@ -597,6 +602,8 @@ def _ray(context, region, rv3d, mx, my, cameras=False):
 
 def describe(item, ob):
     k = item["kind"]
+    if k == "audio":
+        return f"Add to the timeline at frame {bpy.context.scene.frame_current}", True
     if k == "environment":
         return "Set as world", True
     if k in ("image", "video") and ob is not None and ob.type == 'MESH':
@@ -702,6 +709,9 @@ def place(item, target=None, location=None, face_index=-1, height=None, toward=N
         raise KeyError(f"no object named {target!r}")
     from . import safety
     safety.checkpoint(f"Before ImagineArt place {item['label']}")
+    if k == "audio":
+        from . import scene_kit
+        return scene_kit.add_sound(f, None, item["label"])
     if k == "environment":
         return {"did": "world", "made": jobs._set_world_hdri(f)}
     if k in ("image", "video") and ob is not None and ob.type == 'CAMERA':
@@ -775,7 +785,7 @@ def describe_area(item, area):
     if t == 'IMAGE_EDITOR':
         return ("Show in the Image Editor", True) if k in ("image", "video", "environment") else ("Not an image", False)
     if t == 'SEQUENCE_EDITOR':
-        return ("Add as a strip here", True) if k in ("image", "video") else ("Only images and videos", False)
+        return ("Add as a strip here", True) if k in ("image", "video", "audio") else ("Only images, videos and sound", False)
     if t == 'OUTLINER':
         return "Add to the scene", True
     return "Drop it on the 3D view or an editor", False
@@ -821,6 +831,8 @@ def _sequencer_drop(area, region, item, wx, wy):
     ch, fr = max(1, int(channel)), int(round(frame))
     if item["kind"] == "video":
         st = strips.new_movie(item["label"][:60], item["file"], ch, fr)
+    elif item["kind"] == "audio":
+        st = strips.new_sound(item["label"][:60], item["file"], ch, fr)
     else:
         st = strips.new_image(item["label"][:60], item["file"], ch, fr)
     return {"did": "strip", "strip": st.name, "channel": st.channel, "frame": st.frame_start}
@@ -929,7 +941,8 @@ class IAB_OT_gallery_scroll(bpy.types.Operator):
 
 
 USE_AS_INPUT = {  # what an image result can feed (user-started, so no approval prompt; the click is the approval)
-    "image": ["model3d.tripo_image", "model3d.trellis2", "ia.video", "ia.image", "ia.enhance", "ia.remove_bg"],
+    "image": ["model3d.tripo_image", "model3d.trellis2", "ia.video", "ia.image", "ia.cutout_image", "ia.texture",
+              "ia.enhance", "ia.remove_bg"],
 }
 
 

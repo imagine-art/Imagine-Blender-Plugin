@@ -50,7 +50,8 @@ def adopt(path, group):
     return dest
 
 
-GROUP_OF = {"model": "model3d", "image_plane": "image", "video_plane": "video", "hdri": "environment"}
+GROUP_OF = {"model": "model3d", "image_plane": "image", "video_plane": "video", "hdri": "environment",
+            "material": "material", "backdrop": "environment", "cutout": "cutout", "sound": "audio"}
 
 
 def output_dir():
@@ -176,6 +177,7 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
     mesh = export_selection() if feature.get("inputs", {}).get("mesh") else None
     for f in images:
         data_uri_check(f)
+    place = _scene_defaults(feature, place)
     pending_args = (prompt, images, params, mesh)
     jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     job = {"id": jid, "feature": feature_id, "label": feature["label"], "group": feature["group"],
@@ -189,6 +191,29 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
     threading.Thread(target=_ia_worker if on_ia else _worker, args=(job, feature, pending_args, key, base), daemon=True).start()
     _save_history()
     return jid
+
+
+def _scene_defaults(feature, place):
+    """Main thread, at start: where a scene piece goes is decided now (the selection or cursor may change while
+    the job runs). Material: the selected meshes; backdrop: the scene camera; cutout: the 3D cursor; sound: the
+    current frame."""
+    mode = feature.get("import")
+    p = dict(place or {})
+    if mode == "material" and not p.get("targets") and not p.get("target"):
+        p["targets"] = [o.name for o in bpy.context.selected_objects if o.type == 'MESH']
+        if not p["targets"]:
+            raise ValueError("select the mesh(es) the material is for, or give place.target")
+    elif mode == "backdrop" and not p.get("camera") and not p.get("target"):
+        if not bpy.context.scene.camera:
+            raise ValueError("a backdrop needs a scene camera")
+        p["camera"] = bpy.context.scene.camera.name
+    elif mode == "cutout" and p.get("location") is None:
+        p["location"] = list(bpy.context.scene.cursor.location)
+    elif mode == "sound" and p.get("frame") is None:
+        p["frame"] = bpy.context.scene.frame_current
+    else:
+        return place
+    return p
 
 
 def is_imagineart(feature):
@@ -205,8 +230,8 @@ def _ia_worker(job, feature, pending_args, key=None, base=None):
             phase(job, "uploading")
         args = build_args(feature, prompt, images, params, mesh, to_url=client.upload)
         phase(job, "submitting")
-        sub = client.submit(feature["tool"], args)
-        job["sub"] = {k: sub[k] for k in ("provider", "tool", "ids")}
+        sub = client.submit(feature["tool"], args, feature.get("status_tool"))
+        job["sub"] = {k: sub[k] for k in ("provider", "tool", "ids", "status_tool")}
         _save_history()  # resumable from here
         _ia_follow(job, feature, client, sub)
     except Exception as e:
@@ -215,10 +240,21 @@ def _ia_worker(job, feature, pending_args, key=None, base=None):
 
 
 def _ia_follow(job, feature, client, sub):
+    """Wait for the tool, then run the feature's chain (e.g. generate, then remove the background), each step taking
+    the previous result's URL. The job keeps the step it is on, so a resume continues from there."""
     def on_status(s):
         if s != job["status"]:
             phase(job, s)
-    urls = client.wait(sub, on_status=on_status, timeout=feature.get("timeout", 1800), should_stop=lambda: job["_stop"])
+    stop = lambda: job["_stop"]
+    urls = client.wait(sub, on_status=on_status, timeout=feature.get("timeout", 1800), should_stop=stop)
+    chain = feature.get("chain") or []
+    for i in range(int(job["sub"].get("step", 0)), len(chain)):
+        st = chain[i]
+        phase(job, st.get("label") or st["tool"])
+        sub = client.submit(st["tool"], {**st.get("args", {}), st["arg"]: urls[0]}, st.get("status_tool"))
+        job["sub"] = {**{k: sub[k] for k in ("provider", "tool", "ids", "status_tool")}, "step": i + 1}
+        _save_history()
+        urls = client.wait(sub, on_status=on_status, timeout=feature.get("timeout", 1800), should_stop=stop)
     _collect(job, feature, {"_urls": urls})
 
 
@@ -444,11 +480,13 @@ def place_beside_scene(names, gap=0.5):
         o.location.z += shift[2]
 
 
-KIND = {"model": "model", "image_plane": "image", "video_plane": "video", "hdri": "environment", "file": "file"}
+KIND = {"model": "model", "image_plane": "image", "video_plane": "video", "hdri": "environment", "file": "file",
+        "material": "image", "backdrop": "image", "cutout": "image", "sound": "audio"}
 MODEL_EXT = {".glb", ".gltf", ".fbx", ".obj", ".stl", ".ply", ".usd", ".usda", ".usdc", ".usdz", ".blend"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
 HDRI_EXT = {".hdr", ".exr"}
+AUDIO_EXT = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"}
 
 
 def mode_for(path):
@@ -461,6 +499,8 @@ def mode_for(path):
         return "video_plane"
     if ext in HDRI_EXT:
         return "hdri"
+    if ext in AUDIO_EXT:
+        return "sound"
     return "file"
 
 
@@ -469,8 +509,13 @@ def import_media(files, mode, label, tag, place=True):
     out = []
     from . import safety
     safety.checkpoint(f"Before ImagineArt {label}")
+    from . import scene_kit
     for f in files:
         m = mode if mode != "auto" else mode_for(f)
+        if m in scene_kit.MODES:
+            r = scene_kit.build(m, f, None, label)
+            out += [r[k] for k in ("object", "strip") if r.get(k)] + ([f"material:{r['material']}"] if r.get("material") else [])
+            continue
         if m == "model":
             from . import commands
             r = commands.import_asset({"file": f, "collection": f"ImagineArt {label} {tag}"})
@@ -496,6 +541,13 @@ def import_media(files, mode, label, tag, place=True):
 def _import(job):
     feature = catalog.get(job["feature"])
     mode = feature.get("import", "file")
+    from . import scene_kit
+    if mode in scene_kit.MODES:  # material, backdrop, cutout, sound: built where the job asked (see start)
+        from . import safety
+        safety.checkpoint(f"Before ImagineArt {job['label']}")
+        r = scene_kit.build(mode, job["files"][0], job.get("place"), job["label"])
+        job["placed"] = r
+        return [r[k] for k in ("object", "strip") if r.get(k)] + ([f"material:{r['material']}"] if r.get("material") else [])
     if job.get("place"):  # generate-and-place in one call
         from . import gallery
         p = job["place"]

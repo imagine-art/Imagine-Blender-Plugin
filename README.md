@@ -1,6 +1,13 @@
 # imagineart-blender-plugin
 
-**Status 2026-12-16:** v0.9.0 (with MCP 0.9.0, protocol 5). One plugin for macOS, Windows and Linux.
+**Status 2026-12-16:** v0.10.0 (with MCP 0.10.0, protocol 6). One plugin for macOS, Windows and Linux.
+- **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
+  - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
+  - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
+  - **Cutout card:** a person, tree or prop without its background, standing at the 3D cursor, facing the camera.
+  - **Sound:** music, sound effects and voiceover as strips in the Sequencer at the current frame.
+
+**Earlier, v0.9.0:**
 - **ImagineArt is the default generator** for image and video (and enhance, remove background): first in the
   Generate panel and the gallery's "use as input" menu, and for agents (`ia.*` features). It runs on the picked
   organization's credits through the local bridge. fal stays for 3D, panoramas and mesh tools.
@@ -142,6 +149,9 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-16: scene pieces and sound on ImagineArt. Owner: "texture and material maker, skydrop and backdrop, cutouts
+  and backdrops and sound too". Roughness and bump are guessed from the texture's tones (neutral, cheap); real PBR
+  maps would need a model that makes them.
 - 2026-12-16: ImagineArt is the default for image and video, fal the fallback and the 3D / panorama provider. Owner:
   "for testing and our purposes, yes" (after the first paid ImagineArt run passed).
 - 2026-12-16: an organization switch in the side panel. Owner: "i need option on the side panel to change the org

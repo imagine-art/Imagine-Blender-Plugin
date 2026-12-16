@@ -4,17 +4,20 @@ Data lives in catalog.json so models can be swapped (or rerouted to ImagineArt) 
 IAB_CATALOG may point at another catalog file (tests use a fake one).
 
 Feature fields:
-  id, group (image | video | model3d | environment | tools), label, endpoint, description,
+  id, group (image | video | material | environment | cutout | audio | model3d | tools), label, endpoint, description,
+  provider (imagineart; else fal), tool, status_tool, chain: [{tool, arg, label}] (ImagineArt steps run in order),
   inputs: {prompt: field, prompt_required, image: field | images: field (list), image_required, max_images},
   knobs: {aspect|seed|duration|negative|resolution: provider field}, aspect_values: [...], duration_values: [...],
-  defaults: {field: value}, output: {path, extra: [paths], ext}, import: image_plane | video_plane | model | hdri | file,
+  defaults: {field: value}, output: {path, extra: [paths], ext},
+  import: image_plane | video_plane | model | hdri | file | material | backdrop | cutout | sound (scene_kit.py),
   price: human text (est.), timeout: s, license: note
 """
 import json
 import os
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-GROUPS = [("image", "Image"), ("video", "Video"), ("model3d", "3D"), ("environment", "Environment"), ("tools", "Tools")]
+GROUPS = [("image", "Image"), ("video", "Video"), ("material", "Material"), ("environment", "Sky and backdrop"),
+          ("cutout", "Cutout"), ("audio", "Sound"), ("model3d", "3D"), ("tools", "Tools")]
 _cache = {"file": None, "mtime": None, "features": []}
 
 

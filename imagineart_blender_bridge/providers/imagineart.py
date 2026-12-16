@@ -58,7 +58,9 @@ def _text(r):
 
 
 def _assets(r):
-    a = ((r or {}).get("structuredContent") or {}).get("assets")
+    """Images and videos come back as assets, music, speech and sound effects as tracks."""
+    sc = (r or {}).get("structuredContent") or {}
+    a = sc.get("assets") or sc.get("tracks")
     return a if isinstance(a, list) else []
 
 
@@ -66,7 +68,7 @@ class ImagineArtClient:
     def upload(self, path):
         return _ask("upload", timeout=600, file=path)["url"]
 
-    def submit(self, tool, args):
+    def submit(self, tool, args, status_tool=None):
         """Start a generation: returns the queued asset ids (or the finished assets in 'done')."""
         r = _ask("call", timeout=300, tool=tool, arguments=args)
         if r.get("isError"):
@@ -78,12 +80,15 @@ class ImagineArtClient:
                 raise ProviderError(f"{tool} returned no job: {_text(r)[:300]}")
             assets = [{"id": m.group(1), "status": "queued"}]
         return {"provider": "imagineart", "tool": tool, "ids": [a["id"] for a in assets],
+                "status_tool": status_tool or "fetch_status",
                 "done": [a for a in assets if a.get("mediaUrl") and not PENDING.search(str(a.get("status", "")))]}
 
     def wait(self, sub, on_status=None, timeout=1800, should_stop=None):
         """Follow every asset to the end; returns their media URLs."""
         t0 = time.time()
         urls = []
+        tools = [sub.get("status_tool") or "fetch_status"]
+        tools += [t for t in ("fetch_status", "fetch_music_status") if t not in tools]
         ready = {a["id"]: a for a in sub.get("done") or []}
         for aid in sub["ids"]:
             a = ready.get(aid) or {"id": aid, "status": "queued"}
@@ -101,12 +106,16 @@ class ImagineArtClient:
                     raise ProviderError(f"ImagineArt job still {st or 'queued'} after {timeout} s")
                 if on_status:
                     on_status(st or "queued")
-                r = _ask("status", timeout=120, id=aid)
+                try:
+                    r = _ask("status", timeout=120, id=aid, tool=tools[0])
+                except ProviderError:
+                    r = None
                 got = _assets(r)
                 nxt = next((x for x in got if x.get("id") == aid), got[0] if len(got) == 1 else None)
                 if nxt:
                     a = {**nxt, "id": aid}
-                else:
+                else:  # this status tool does not know the job: try the other one next time
+                    tools.append(tools.pop(0))
                     time.sleep(3)
             urls.append(a["mediaUrl"])
         return urls
