@@ -886,13 +886,17 @@ class IAB_PT_studio_settings(bpy.types.Panel):
         lay.use_property_decorate = False
         lay.prop(s, "studio_source", text="Live From")
         col = lay.column(heading="Render Frame")
-        row = col.row(align=True)
-        row.label(text="Model")
+        row = col.split(factor=0.4, align=True)  # Blender's property-split column: label right-aligned
+        lab = row.row()
+        lab.alignment = 'RIGHT'
+        lab.label(text="Frame model")
         row.operator("iab.studio_pick_model", text=s.studio_model or "ImagineArt default", icon='IMAGE_DATA').kind = "image"
         col.prop(s, "studio_count", text="Images")
         col = lay.column(heading="Render Shot")
-        row = col.row(align=True)
-        row.label(text="Model")
+        row = col.split(factor=0.4, align=True)  # Blender's property-split column: label right-aligned
+        lab = row.row()
+        lab.alignment = 'RIGHT'
+        lab.label(text="Shot model")
         row.operator("iab.studio_pick_model", text=s.studio_shot_model or catalog.get("ia.shot")["defaults"]["model"],
                      icon='FILE_MOVIE').kind = "video_ref"
         col.label(text=f"Frames {sc.frame_start}-{sc.frame_end}  ({_shot_seconds():.1f} s)")

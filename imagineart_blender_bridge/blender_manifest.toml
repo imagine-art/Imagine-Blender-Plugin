@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "imagineart_blender_bridge"
-version = "0.15.0"
+version = "0.15.1"
 name = "ImagineArt for Blender"
 tagline = "Let any AI agent drive Blender, with you in control"
 maintainer = "ImagineArt Blender Bridge Contributors"
