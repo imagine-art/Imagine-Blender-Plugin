@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """ImagineArt Studio: a live viewer that works next to the user, like a real-time renderer's viewer.
 
-The stage follows the scene camera live (a free viewport capture, refreshed whenever the scene changes). Nothing
+The stage follows the scene camera live: drawn straight from the GPU (an offscreen viewport draw at the stage's size)
+on every redraw, and redrawn the moment the scene, the frame or the followed 3D view changes. No files on the way. Nothing
 is generated on its own: the user writes a prompt and presses Render frame (an image from this camera) or Render
 shot (the scene's animation as a playblast, sent as the motion reference to a video model that takes one). Results
 go to the filmstrip; a shown result can be compared with the live camera by dragging across it, and carried on:
@@ -136,12 +137,14 @@ def _dg_update(scene, depsgraph):
     if any(isinstance(u.id, kinds) for u in depsgraph.updates):
         S["dg"] += 1
         S["dg_at"] = time.time()
+        redraw()  # real-time: the live view redraws now
 
 
 @bpy.app.handlers.persistent
 def _frame_change(scene, *a):
     S["dg"] += 1
     S["dg_at"] = time.time()
+    redraw()
 
 
 def capture_live():
@@ -158,6 +161,106 @@ def capture_live():
     os.replace(tmp, live)
     S["live_file"], S["live_at"] = live, time.time()
     return True
+
+
+# ---------------- real-time live view (GPU offscreen, no files) ----------------
+_off = {"buf": None, "size": None, "tex": None, "key": None, "ok": True, "err": ""}
+
+
+def _live_view_args(w, h):
+    """(space, region, view_matrix, projection_matrix) for the scene camera or the 3D view, aspect w:h."""
+    sc = bpy.context.scene
+    v = commands._view3d()
+    if not v:
+        return None
+    win, area, region = v
+    space = area.spaces.active
+    if sc.iab.studio_source == 'VIEW':
+        r3d = space.region_3d
+        proj = r3d.window_matrix.copy()
+        proj[0][0] *= (region.width / max(1, region.height)) / (w / max(1, h))  # same vertical view, stage's aspect
+        return space, region, r3d.view_matrix.copy(), proj
+    cam = sc.camera
+    if cam is None:
+        return None
+    dg = bpy.context.evaluated_depsgraph_get()
+    ce = cam.evaluated_get(dg)
+    r = sc.render
+    proj = ce.calc_matrix_camera(dg, x=w, y=h, scale_x=r.pixel_aspect_x, scale_y=r.pixel_aspect_y)
+    return space, region, ce.matrix_world.inverted(), proj
+
+
+def _live_tex(r):
+    """The live camera drawn now into an offscreen buffer the size of rect r; None if it can't be drawn here."""
+    if not _off["ok"]:
+        return None
+    w, h = max(16, min(2048, int(r[2]))), max(16, min(2048, int(r[3])))
+    sc0 = bpy.context.scene
+    v = commands._view3d()
+    shading = v[1].spaces.active.shading.type if v else None
+    key = (S["dg"], w, h, sc0.iab.studio_source, sc0.camera.name if sc0.camera else None, shading)
+    if _off["tex"] is not None and _off["key"] == key:  # nothing changed since the last draw: reuse it
+        return _off["tex"]
+    try:
+        args = _live_view_args(w, h)
+        if args is None:
+            return None
+        if _off["size"] != (w, h):
+            if _off["buf"] is not None:
+                _off["buf"].free()
+            _off["buf"], _off["size"] = gpu.types.GPUOffScreen(w, h), (w, h)
+        space, region, vm, pm = args
+        sc = bpy.context.scene
+        ov = space.overlay  # a camera view, not the editor: no outlines, gizmos or grid (like the OpenGL render)
+        had = ov.show_overlays
+        if had:
+            ov.show_overlays = False
+        try:
+            _off["buf"].draw_view3d(sc, bpy.context.view_layer, space, region, vm, pm, do_color_management=True)
+        finally:
+            if had:
+                ov.show_overlays = True
+        _off["tex"], _off["key"] = _off["buf"].texture_color, key
+        S["live_at"] = time.time()
+        S["live_draws"] = S.get("live_draws", 0) + 1
+        return _off["tex"]
+    except Exception as e:  # no offscreen drawing on this GPU / build: fall back to the captured file
+        _off["ok"], _off["err"] = False, str(e)[:200]
+        print("ImagineArt Studio: real-time view unavailable, using captures:", _off["err"])
+        return None
+
+
+def _free_offscreen():
+    if _off["buf"] is not None:
+        try:
+            _off["buf"].free()
+        except Exception:
+            pass
+    _off.update(buf=None, size=None, tex=None, key=None)
+
+
+def _draw_live(r, radius, s):
+    tex = _live_tex(r)
+    if tex is not None:
+        gallery._draw_image(tex, r, radius, 1.0, cover=True)
+        return True
+    if S["live_file"]:
+        return _draw_file(S["live_file"], r, radius, s)
+    return False
+
+
+@bpy.app.handlers.persistent
+def _view3d_drawn():
+    """A 3D view redrew (navigation, edits): when Studio follows the 3D view, it redraws with it."""
+    if S["area"] is not None and bpy.context.scene.iab.studio_source == 'VIEW':
+        v = commands._view3d()
+        if v and bpy.context.area is not None and bpy.context.area.as_pointer() == v[1].as_pointer():
+            # only when the view moved: Studio's own draw toggles overlays, which redraws the 3D view (no loop)
+            sig = tuple(round(x, 5) for row in v[1].spaces.active.region_3d.view_matrix for x in row)
+            if sig != S.get("v3d_sig"):
+                S["v3d_sig"] = sig
+                S["dg"] += 1
+                redraw()
 
 
 def _tick():
@@ -184,7 +287,7 @@ def _tick():
         sig = tuple(round(x, 4) for row in v[2].data.view_matrix for x in row) if v and v[2].data else None
         if sig != S.get("view_sig"):
             S["view_sig"], S["dg"], S["dg_at"] = sig, S["dg"] + 1, time.time()
-    if S["live_dg"] != S["dg"] and time.time() - S["dg_at"] > 0.3:
+    if not _off["ok"] and S["live_dg"] != S["dg"] and time.time() - S["dg_at"] > 0.3:  # fallback: captures
         try:
             capture_live()
         except Exception:
@@ -439,17 +542,20 @@ def draw():
     strip_h = 64 * s if S["renders"] else 0
     _draw_prompt((pad, pad, W - 2 * pad, prompt_h), s)
     y0 = pad + prompt_h + 10 * s
+    strip_box = (pad, y0, W - 2 * pad, strip_h)
     if strip_h:
-        _draw_strip((pad, y0, W - 2 * pad, strip_h), s)
         y0 += strip_h + 10 * s
     r = _fit_rect((pad, y0, W - 2 * pad, H - y0 - pad), _camera_aspect())
     S["stage"] = r
-    live, busy = S["live_file"], S["live_dg"] != S["dg"]
+    if strip_h:
+        _draw_strip(strip_box, s)
+    live = _live_tex(r) is not None or S["live_file"]
+    busy = not _off["ok"] and S["live_dg"] != S["dg"]
     j = shown_job()
     src = "3D View" if bpy.context.scene.iab.studio_source == 'VIEW' else "Camera"
     if j is None:
         if live:
-            _draw_file(live, r, 6 * s, s)
+            _draw_live(r, 6 * s, s)
         else:
             t = "Add a camera to the scene" if not bpy.context.scene.camera else "Starting the live view..."
             _text(r[0] + (r[2] - _tw(t, 12 * s)) / 2, r[1] + r[3] / 2, t, 12 * s, C_DIM)
@@ -462,7 +568,7 @@ def draw():
             vx, vy = gpu.state.viewport_get()[:2]
             gpu.state.scissor_test_set(True)
             gpu.state.scissor_set(int(vx + r[0]), int(vy + r[1]), max(1, int(cut - r[0])), int(r[3]))
-            _draw_file(live, r, 6 * s, s)
+            _draw_live(r, 6 * s, s)
             gpu.state.scissor_test_set(False)
             _line([(cut, r[1]), (cut, r[1] + r[3])], C_TEXT, 1.5)
         hint = "" if _is_video(f) else "  ·  drag to compare"
@@ -472,6 +578,15 @@ def draw():
         mw = _tw(msg, 12 * s) + 24 * s
         _rrect(((W - mw) / 2, H - 46 * s, mw, 26 * s), 13 * s, (0.05, 0.05, 0.06, 0.92))
         _text((W - mw) / 2 + 12 * s, H - 37 * s, msg, 12 * s, C_TEXT)
+
+
+def _draw_live_thumb(t, s):
+    """The Live tile: the stage's live texture, scaled down (drawn once per redraw)."""
+    tex = _live_tex(S["stage"])
+    if tex is not None:
+        gallery._draw_image(tex, t, 5 * s, 1.0, cover=True)
+    elif S["live_file"]:
+        _draw_file(S["live_file"], t, 5 * s, s)
 
 
 def _draw_strip(box, s):
@@ -485,8 +600,8 @@ def _draw_strip(box, s):
             break
         on = (S["shown"] or "live") == key
         if jid is None:
-            if S["live_file"]:
-                _draw_file(S["live_file"], t, 5 * s, s)
+            if S["stage"]:
+                _draw_live_thumb(t, s)
             _chip(cx + 5 * s, y + 5 * s, "Live", C_LIVE, s)
         else:
             st, j = _state(jid)
@@ -887,6 +1002,7 @@ class IAB_OT_studio_open(bpy.types.Operator):
 CLASSES = (IAB_OT_studio_input, IAB_OT_studio, IAB_MT_studio_use, IAB_OT_studio_pick_model, IAB_PT_studio_settings,
            IAB_OT_studio_open)
 _handle = []
+_v3d_handle = []
 
 
 def register():
@@ -894,6 +1010,7 @@ def register():
         bpy.utils.register_class(c)
     _wrap_headers()
     _handle.append(bpy.types.SpaceImageEditor.draw_handler_add(draw, (), 'WINDOW', 'POST_PIXEL'))
+    _v3d_handle.append(bpy.types.SpaceView3D.draw_handler_add(_view3d_drawn, (), 'WINDOW', 'POST_PIXEL'))
     bpy.app.handlers.depsgraph_update_post.append(_dg_update)
     bpy.app.handlers.frame_change_post.append(_frame_change)
 
@@ -906,6 +1023,9 @@ def unregister():
         bpy.app.timers.unregister(_tick)
     while _handle:
         bpy.types.SpaceImageEditor.draw_handler_remove(_handle.pop(), 'WINDOW')
+    while _v3d_handle:
+        bpy.types.SpaceView3D.draw_handler_remove(_v3d_handle.pop(), 'WINDOW')
+    _free_offscreen()
     _unwrap_headers()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

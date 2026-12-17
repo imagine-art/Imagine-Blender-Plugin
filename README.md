@@ -3,7 +3,7 @@
 <img src="docs/logo_256.png" width="128" alt="ImagineArt for Blender logo">
 
 
-**Status 2026-12-17:** v0.14.1 (with MCP 0.14.0, protocol 7): Studio fixes (prompt box in the view, settings in N, live view survives opening a file). Before that, v0.14.0: redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
+**Status 2026-12-17:** v0.15.0 (with MCP 0.14.0, protocol 7): Studio's live view is real time (drawn from the GPU on every change, no files). v0.14.1: Studio fixes (prompt box in the view, settings in N, live view survives opening a file). Before that, v0.14.0: redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
 - **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
   - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
   - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
@@ -151,6 +151,13 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-17 (0.15.0): Studio's live view is real time (owner: "studio camera needs to be real time and not caching
+  on each camera update"). It was an OpenGL render to a PNG after every change (0.3 s wait, at most 4 a second,
+  then a texture reload). Now the camera (or the followed 3D view) is drawn straight into a GPU offscreen buffer at
+  the stage's size on every Studio redraw, and Studio redraws the moment the scene, the frame or the 3D view
+  changes: playback and scrubbing play live. Overlays are off in that draw (a camera view, not the editor). The
+  Live tile and drag-to-compare use the same draw. The capture path stays only as a fallback where offscreen
+  drawing fails. Render Frame still captures its own input image when pressed. Demo: 40 crate moves, 46 live draws.
 - 2026-12-17 (0.14.1): Studio fixes from the owner's first try of 0.14.0 ("the n panel in studio isnt opening",
   "there istn a clear designed prompt box", "the view in it isnt live"). A real prompt box at the bottom of the view
   (click and type, 3 lines, Enter / Esc, Cmd/Ctrl+V; keys never reach Blender's shortcuts) holding Render Frame,
