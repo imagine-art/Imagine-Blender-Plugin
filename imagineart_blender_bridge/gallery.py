@@ -3,7 +3,7 @@
 
 A "Generations" button sits at the bottom right of every 3D viewport. It opens a landscape strip along the
 bottom of the viewport (scroll sideways with the wheel, a trackpad swipe or by dragging its background) with everything generated
-(by the user or an agent, on fal or ImagineArt): thumbnails in a grid, newest first, running jobs on top, filter
+(by the user or an agent, on ImagineArt): thumbnails in a grid, newest first, running jobs on top, filter
 chips (All, Images, Video, 3D, Worlds).
 
 Drag a tile out of the drawer and drop it:
@@ -1024,7 +1024,7 @@ class IAB_OT_gallery_scroll(bpy.types.Operator):
 
 
 USE_AS_INPUT = {  # what an image result can feed (user-started, so no approval prompt; the click is the approval)
-    "image": ["model3d.tripo_image", "model3d.trellis2", "ia.video", "ia.image", "ia.cutout_image", "ia.texture",
+    "image": ["ia.model3d", "ia.video", "ia.image", "ia.cutout_image", "ia.texture",
               "ia.enhance", "ia.remove_bg"],
 }
 

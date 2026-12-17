@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Providers: the only code that talks to generation and language-model services.
+"""Providers: the only code that talks to generation services.
 
-Routing seam (owner, 2026-12-16): generation goes to fal.ai and chat to OpenRouter for now. Later both go through
-ImagineArt's gateway, which bills ImagineArt credits. Switching is a settings change, not a code change:
-- fal:  base URL + "Key <key>" auth (later: the ImagineArt gateway URL + an ImagineArt token)
-- chat: any OpenAI-compatible /chat/completions base URL + bearer key (OpenRouter now, ImagineArt later)
+Everything goes through ImagineArt (owner, 2026-12-17: fal removed): providers/imagineart.py asks the local bridge,
+which holds the sign-in. This file keeps the shared HTTP helpers (download of results, data URIs).
 
 Everything here is plain standard-library Python (no wheels), and runs off the main thread: no bpy.
 """
@@ -79,7 +77,7 @@ def download(url, path, max_bytes=512 * 1024 * 1024, timeout=600):
 
 
 def data_uri(path, max_bytes=20 * 1024 * 1024):
-    """A local file as a data: URI (fal accepts these for file inputs; large files need storage upload)."""
+    """A local file as a data: URI (input validation; ImagineArt inputs are uploaded through the bridge)."""
     size = os.path.getsize(path)
     if size > max_bytes:
         raise ProviderError(f"{os.path.basename(path)} is {size // 1024 // 1024} MB; inline upload limit is "

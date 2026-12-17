@@ -4,11 +4,13 @@ Data lives in catalog.json so models can be swapped (or rerouted to ImagineArt) 
 IAB_CATALOG may point at another catalog file (tests use a fake one).
 
 Feature fields:
-  id, group (image | video | material | environment | cutout | audio | model3d | tools), label, endpoint, description,
-  provider (imagineart; else fal), tool, status_tool, premium (paid ImagineArt plans only: no fallback, a clear error), model_kind (image | video: the model picker), chain: [{tool, arg, label}] (ImagineArt steps run in order),
-  inputs: {prompt: field, prompt_required, image: field | images: field (list), image_required, max_images},
+  id, group (image | video | material | environment | cutout | audio | model3d), label, endpoint, description,
+  provider (imagineart: the only one since 0.16), tool, status_tool, premium (paid ImagineArt plans only: no fallback, a clear error), model_kind (image | video: the model picker), models: [ids] (a fixed picker list, first = default; 3D), chain: [{tool, arg, label}] (ImagineArt steps run in order),
+  inputs: {prompt: field, prompt_required, image: field | images: field (list), image_required, min_images, max_images,
+          prompt_or_image (at least one of the two)},
   knobs: {aspect|seed|duration|negative|resolution: provider field}, aspect_values: [...], duration_values: [...],
-  defaults: {field: value}, output: {path, extra: [paths], ext},
+  defaults: {field: value}, model_defaults: {model: {field: value}} (applied for the chosen model; dicts merge,
+  the caller's values win), output: {path, extra: [paths], ext},
   import: image_plane | video_plane | model | hdri | file | material | backdrop | cutout | sound (scene_kit.py),
   price: human text (est.), timeout: s, license: note
 """
@@ -17,7 +19,7 @@ import os
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 GROUPS = [("image", "Image"), ("video", "Video"), ("material", "Material"), ("environment", "Sky and backdrop"),
-          ("cutout", "Cutout"), ("audio", "Sound"), ("model3d", "3D"), ("tools", "Tools")]
+          ("cutout", "Cutout"), ("audio", "Sound"), ("model3d", "3D")]  # "tools" went with fal (0.16)
 _cache = {"file": None, "mtime": None, "features": []}
 
 
@@ -54,6 +56,6 @@ def brief(f):
             ("optional" if (inp.get("image") or inp.get("images")) else "none"),
             "mesh_input": "selected mesh" if inp.get("mesh") else "none",
             "knobs": sorted(f.get("knobs", {})), "result": f.get("import"), "price": f.get("price", ""),
-            "service": "ImagineArt" if f.get("provider") == "imagineart" else "fal",
+            "service": "ImagineArt",
             **({"premium": "needs a paid ImagineArt plan"} if f.get("premium") else {}),
             **({"license": f["license"]} if f.get("license") else {})}

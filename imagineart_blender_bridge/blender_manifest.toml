@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "imagineart_blender_bridge"
-version = "0.15.1"
+version = "0.16.0"
 name = "ImagineArt for Blender"
 tagline = "Let any AI agent drive Blender, with you in control"
 maintainer = "ImagineArt Blender Bridge Contributors"
@@ -12,7 +12,7 @@ blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
-network = "Local bridge; sends generations to fal.ai / ImagineArt"
+network = "Local bridge; sends generations to ImagineArt"
 files = "Bridge token, captures, results beside the .blend, saves"
 
 [build]

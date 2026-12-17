@@ -3,7 +3,7 @@
 <img src="docs/logo_256.png" width="128" alt="ImagineArt for Blender logo">
 
 
-**Status 2026-12-17:** v0.15.1 (with MCP 0.14.0, protocol 7): Studio's live view is real time (drawn from the GPU on every change, no files). v0.14.1: Studio fixes (prompt box in the view, settings in N, live view survives opening a file). Before that, v0.14.0: redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
+**Status 2026-12-17:** v0.16.0 (with MCP 0.15.0, protocol 7): **everything runs on ImagineArt; fal is removed** (owner). New **3D model** feature on ImagineArt's `generate_3d` (Meshy 7.5 by default, simplified to ~50k triangles; Meshy 7.1, Hi3D 3.0 in the picker), served from ImagineArt's dev MCP until it reaches mcp.imagine.art. v0.15.1: Studio settings labels. v0.15.0: Studio's live view is real time (drawn from the GPU on every change, no files). v0.14.1: Studio fixes (prompt box in the view, settings in N, live view survives opening a file). Before that, v0.14.0: redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
 - **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
   - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
   - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
@@ -13,7 +13,7 @@
 **Earlier, v0.9.0:**
 - **ImagineArt is the default generator** for image and video (and enhance, remove background): first in the
   Generate panel and the gallery's "use as input" menu, and for agents (`ia.*` features). It runs on the picked
-  organization's credits through the local bridge. fal stays for 3D, panoramas and mesh tools.
+  organization's credits through the local bridge. (fal kept 3D, panoramas and mesh tools until 0.16.0.)
 
 **Earlier, v0.8.0:**
 - **ImagineArt account panel** (sidebar > ImagineArt > ImagineArt account): shows which ImagineArt organization
@@ -77,7 +77,7 @@ drives Blender through tool calls. The plugin has no prompt box and no model of 
   - Blender to agent: events the agent reads with `blender_live_events`: `job_done` / `job_failed` for
     generations, `imagineart_org` and `imagineart_signed_in`.
   - The sidebar shows which agent is driving Blender (the MCP client's own name).
-- **Generation on fal:** 22 features (`catalog.json`); results are placed beside the scene. The agent starts them
+- **Generation on ImagineArt:** 15 features, 13 in the panel (`catalog.json`, `ia.*`; until 0.16.0 also 22 on fal); results are placed beside the scene. The agent starts them
   with `blender_generate`, which waits for the result by default. The sidebar Generate panel stays for manual use.
 - **Safety:**
   - External agents are off until allowed.
@@ -112,7 +112,7 @@ runs the agent's commands on Blender's main thread, with the user in control. Bl
 4. Start the bridge from your AI tool (`blender_status` or `blender_bridge_start`). Then in the 3D viewport, open
    the sidebar (N) > ImagineArt, tick **Allow agent connections** and press Connect.
 
-Preferences: Let AI apps use Blender, Run Python and Paid generations (Allow / Never), fal key, "Connect when Blender starts", and the bridge port (default 9346). The token is read
+Preferences: Let AI apps use Blender, Run Python and Paid generations (Allow / Never), "Connect when Blender starts", and the bridge port (default 9346). The token is read
 from `~/Library/Application Support/ImagineArtBlender/token` (macOS), `%APPDATA%\ImagineArtBlender\token` (Windows),
 or `~/.local/share/ImagineArtBlender/token` (Linux), or from `IAB_STATE_DIR`.
 
@@ -144,13 +144,21 @@ undo, activity), `__init__.py` (preferences, sidebar, operators).
 GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
 
 ## Providers (switchable)
-- Generation: `providers/fal.py`, the fal queue (submit, status, result, cancel; CDN upload with inline fallback).
-  The base URL is a setting, so it can point at the ImagineArt gateway later.
-- Keys: Settings panel (Blender preferences file) or env `FAL_KEY` / `IAB_FAL_KEY`. Later: ImagineArt sign-in.
+- Generation: `providers/imagineart.py` only (0.16.0): every call goes through the local bridge, which holds the
+  ImagineArt sign-in and organization. Which ImagineArt server is the MCP's setting (`IAB_IMAGINEART_MCP`; dev for now).
+- Keys: none in Blender. The ImagineArt sign-in lives in the MCP (OS keychain).
 - Results: `<blend folder>/imagineart/<group>/`, or the state folder for unsaved files. Never overwritten.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-17 (0.16.0): fal removed, everything on ImagineArt (owner: "switch them and remove fal - when mcp dev is
+  switched, we'll switch it to the actual mcp"). Gone with fal: its alternative image/video models, Tripo/TRELLIS/SAM 3D,
+  the panorama, retexture, remesh, rig, motion, birefnet and SeedVR tools (no ImagineArt equivalent yet), the fal key
+  setting and the Tools group. Added `ia.model3d` (generate_3d: prompt and/or one image; Meshy 7.5 default with
+  `should_remesh` + `target_polycount 50000`, because unsimplified Meshy 7.5 came back at 3.5M triangles / 107 MB in
+  the dev test) and `ia.model3d_views` (Hi3D multi-view, hidden: dev refuses it with "views is a required parameter").
+  Catalog: `model_defaults` per model, `models` (a fixed picker list; list_options has no 3D catalog), `min_images`,
+  `prompt_or_image`. A fal job left running from before 0.16 fails on resume with a clear message.
 - 2026-12-17 (0.15.1): Studio Settings labels "Frame model" and "Shot model" (were both "Model"), right-aligned like
   the other settings.
 - 2026-12-17 (0.15.0): Studio's live view is real time (owner: "studio camera needs to be real time and not caching

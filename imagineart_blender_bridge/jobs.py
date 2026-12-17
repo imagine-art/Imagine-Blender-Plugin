@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Generation jobs: build the request from a catalog feature, run it on fal off the main thread, download the result,
+"""Generation jobs: build the request from a catalog feature, run it on ImagineArt (through the bridge) off the main thread, download the result,
 then bring it into the scene on the main thread. History is kept in <state>/history.json.
 
 Start a job only from the main thread (it may capture the viewport). Results never overwrite files.
@@ -16,19 +16,11 @@ import bpy
 
 from . import catalog, link, paths
 from .providers import ProviderError, data_uri, download
-from .providers.fal import DEFAULT_BASE as FAL_BASE, FalClient
 
 jobs = {}  # id -> job dict (newest last by insertion)
 _done = queue.Queue()  # job ids finished off-thread, waiting for import on the main thread
 _lock = threading.Lock()
 HISTORY_MAX = 200
-
-
-def fal_settings():
-    p = link.prefs()
-    key = (getattr(p, "fal_key", "") or os.environ.get("IAB_FAL_KEY") or os.environ.get("FAL_KEY") or "").strip()
-    base = (getattr(p, "fal_base", "") or os.environ.get("IAB_FAL_BASE") or FAL_BASE).strip()
-    return key, base
 
 
 def adopt(path, group):
@@ -141,6 +133,10 @@ def build_args(feature, prompt="", images=(), params=None, mesh=None, to_url=Non
         args[field] = uris if inp.get("images") else uris[0]
     elif inp.get("image_required"):
         raise ValueError(f"{feature['label']} needs an input image")
+    if images and len(images) < inp.get("min_images", 1):
+        raise ValueError(f"{feature['label']} needs at least {inp['min_images']} images")
+    if inp.get("prompt_or_image") and not prompt and not images:
+        raise ValueError(f"{feature['label']} needs a prompt, an input image, or both")
     params = dict(params or {})
     videos = params.pop("_video_files", None)
     if videos:
@@ -158,6 +154,13 @@ def build_args(feature, prompt="", images=(), params=None, mesh=None, to_url=Non
         if k == knobs.get("duration") and feature.get("duration_is_string"):
             v = str(v)
         args[k] = v
+    # per-model defaults (e.g. Meshy simplified to a scene-friendly mesh); the caller's own values win
+    md = (feature.get("model_defaults") or {}).get(args.get("model"))
+    for k, v in (md or {}).items():
+        if isinstance(v, dict):
+            args[k] = {**v, **(args.get(k) or {})}
+        else:
+            args.setdefault(k, v)
     return args
 
 
@@ -168,13 +171,10 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
     if not getattr(bpy.app, "online_access", True):
         raise ProviderError("Blender is set to work offline: turn on Allow Online Access (Preferences > System > "
                             "Network) to generate")
-    key, base = fal_settings()
-    on_ia = is_imagineart(feature)
-    if on_ia:
-        if link.state.get("status") != "connected":
-            raise ProviderError("not connected to ImagineArt yet: press Generate again in a moment")
-    elif not key:
-        raise ProviderError("no fal key: add it in ImagineArt > Settings")
+    if not is_imagineart(feature):  # owner, 2026-12-17: everything goes through ImagineArt; fal is gone
+        raise ProviderError(f"{feature['label']} is not an ImagineArt feature")
+    if link.state.get("status") != "connected":
+        raise ProviderError("not connected to ImagineArt yet: press Generate again in a moment")
     # validate first (cheap, no capture or export yet)
     probe = list(image_files) + (["<capture>"] if source in ("viewport", "camera") else [])
     build_args(feature, prompt, probe, params, "<selection>", to_url=lambda p: p)
@@ -194,9 +194,8 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
            "input_paths": list(images), "params": dict(params or {}), **(extra or {})}  # input_paths: for Retry
     with _lock:
         jobs[jid] = job
-    if on_ia:
-        job["service"] = "ImagineArt"
-    threading.Thread(target=_ia_worker if on_ia else _worker, args=(job, feature, pending_args, key, base), daemon=True).start()
+    job["service"] = "ImagineArt"
+    threading.Thread(target=_ia_worker, args=(job, feature, pending_args), daemon=True).start()
     _save_history()
     return jid
 
@@ -228,7 +227,7 @@ def is_imagineart(feature):
     return feature.get("provider") == "imagineart"
 
 
-def _ia_worker(job, feature, pending_args, key=None, base=None):
+def _ia_worker(job, feature, pending_args):
     """ImagineArt through the bridge: upload inputs, start the tool, follow the queued assets, download."""
     from .providers.imagineart import ImagineArtClient
     try:
@@ -344,65 +343,12 @@ def data_uri_check(path):
         raise FileNotFoundError(path)
 
 
-def _worker(job, feature, pending_args, key, base):
-    try:
-        client = FalClient(key, base)
-        phase(job, "uploading")
-        prompt, images, params, mesh = pending_args
-        args = build_args(feature, prompt, images, params, mesh, to_url=client.upload)
-        phase(job, "submitting")
-
-        def on_status(s, st):
-            if s != job["status"]:
-                phase(job, s)
-            pos = st.get("queue_position")
-            job["queue_position"] = pos
-        def on_submit(sub):
-            job["request_id"] = sub.get("request_id")
-            job["sub"] = {k: sub.get(k) for k in ("request_id", "status_url", "response_url", "cancel_url", "endpoint")}
-            _save_history()  # from here the job can be resumed after Blender closes
-
-        sub, out = client.run(feature["endpoint"], args, on_status=on_status, timeout=feature.get("timeout", 900),
-                              should_stop=lambda: job["_stop"], on_submit=on_submit)
-        _collect(job, feature, out)
-    except Exception as e:
-        if job.get("_stop"):
-            job["error"] = "cancelled"
-            phase(job, "cancelled")
-        else:
-            job["error"] = f"{type(e).__name__}: {e}"
-            phase(job, "failed")
-    _done.put(job["id"])
-
-
-def _resume_worker(job, feature, key, base):
-    try:
-        client = FalClient(key, base)
-        phase(job, "resumed")
-
-        def on_status(s, st):
-            if s != job["status"]:
-                phase(job, s)
-        sub, out = client.wait(job["sub"], on_status=on_status, timeout=feature.get("timeout", 900),
-                               should_stop=lambda: job["_stop"])
-        _collect(job, feature, out)
-    except Exception as e:
-        if job.get("_stop"):
-            job["error"] = "cancelled"
-            phase(job, "cancelled")
-        else:
-            job["error"] = f"{type(e).__name__}: {e}"
-            phase(job, "failed")
-    _done.put(job["id"])
-
-
 TERMINAL = ("done", "failed", "import failed", "cancelled")
 
 
 def resume(jid=None):
     """Main thread. Pick up jobs that were still running when Blender closed: those submitted to the provider are
     polled again (their results still land); those never submitted are marked failed (nothing was charged)."""
-    key, base = fal_settings()
     out = []
     for j in list(jobs.values()):
         if (jid and j["id"] != jid) or j.get("status") in TERMINAL or j.get("_thread"):
@@ -410,15 +356,16 @@ def resume(jid=None):
         try:
             feature = catalog.get(j["feature"])
         except KeyError:
-            continue
-        if j.get("sub") and (j["sub"].get("provider") == "imagineart" or key):
+            feature = None
+        if feature and j.get("sub") and j["sub"].get("provider") == "imagineart":
             j["_stop"], j["_thread"] = False, True
             j.setdefault("files", [])
-            if j["sub"].get("provider") == "imagineart":
-                threading.Thread(target=_ia_resume_worker, args=(j, feature), daemon=True).start()
-            else:
-                threading.Thread(target=_resume_worker, args=(j, feature, key, base), daemon=True).start()
+            threading.Thread(target=_ia_resume_worker, args=(j, feature), daemon=True).start()
             out.append(j["id"])
+        elif j.get("sub"):  # an old fal job from before 0.16 (or a removed feature): it cannot be followed
+            j["error"] = "this job ran on fal or a removed feature, which the plugin no longer has"
+            phase(j, "failed")
+            j["finished"] = time.time()
         elif not j.get("sub"):
             j["error"] = "Blender closed before this job was submitted (nothing was charged)"
             phase(j, "failed")

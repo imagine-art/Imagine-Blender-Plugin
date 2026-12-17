@@ -6,7 +6,7 @@ The model lives in the user's own AI app; it directs the work through MCP tool c
 pushes events back (jobs finished, approvals answered) through the local bridge.
 
 Modules: link.py (outbound connection to the local MCP bridge), commands.py (what an agent can do), safety.py
-(approvals, undo checkpoints, activity), jobs.py + catalog.py + providers/ (generation on fal), this file
+(approvals, undo checkpoints, activity), jobs.py + catalog.py + providers/ (generation on ImagineArt), this file
 (preferences, sidebar, operators).
 """
 import json
@@ -60,12 +60,6 @@ class IAB_Prefs(bpy.types.AddonPreferences):
                                          description="Whether AI apps may start generations that use credits")
     port: bpy.props.IntProperty(name="Bridge port", default=9346, min=1024, max=65535)
     auto_connect: bpy.props.BoolProperty(name="Connect when Blender starts", default=False)
-    # Providers. Until ImagineArt sign-in exists these are the user's own keys (stored in Blender's preferences file).
-    fal_key: bpy.props.StringProperty(name="fal key", subtype='PASSWORD', default="",
-                                      description="Your own fal.ai key (or set FAL_KEY), for 3D, panoramas and mesh tools. "
-                                                  "Kept in Blender's preferences file")
-    fal_base: bpy.props.StringProperty(name="fal endpoint", default="",
-                                       description="Empty = https://queue.fal.run")
     show_gallery: bpy.props.BoolProperty(name="Generations button in the viewport", default=True,
                                          description="Show the Generations button and gallery in 3D viewports")
 
@@ -82,11 +76,6 @@ class IAB_Prefs(bpy.types.AddonPreferences):
         box.label(text="Generation: ImagineArt (your account)", icon='CHECKMARK')
         box.label(text="Results go to <blend folder>/imagineart/")
         box = lay.box()
-        box.label(text="Developer: fal fallback", icon='TOOL_SETTINGS')
-        box.label(text="For 3D, panoramas and mesh tools")
-        box.prop(self, "fal_key")
-        box.prop(self, "fal_base")
-        box = lay.box()
         box.label(text="Set up an AI app", icon='CONSOLE')
         _draw_setup(box)
 
@@ -94,7 +83,7 @@ class IAB_Prefs(bpy.types.AddonPreferences):
 # ---------------- per-scene UI state ----------------
 _feature_items = []  # Blender needs these kept alive for dynamic enums
 GROUP_ICONS = {"image": 'IMAGE_DATA', "video": 'FILE_MOVIE', "material": 'MATERIAL', "environment": 'WORLD',
-               "cutout": 'IMAGE_RGB_ALPHA', "audio": 'SOUND', "model3d": 'MESH_MONKEY', "tools": 'TOOL_SETTINGS'}
+               "cutout": 'IMAGE_RGB_ALPHA', "audio": 'SOUND', "model3d": 'MESH_MONKEY'}
 
 
 def _features_cb(self, context):
@@ -103,8 +92,6 @@ def _features_cb(self, context):
         for i, f in enumerate(catalog.in_group(self.group)):
             tip = f.get("description", "") + (f"\nLicence: {f['license']}" if f.get("license") else "")
             label = _short_label(f["label"])
-            if f.get("provider") != "imagineart" and "(fal)" not in label:
-                label += " (fal)"
             _feature_items.append((f["id"], label, tip, 'SOLO_ON' if f.get("premium") else 'NONE', i))
     except Exception as e:
         _feature_items.append(("", f"catalog error: {e}", ""))
@@ -260,7 +247,7 @@ def _launch(s, f):
         params[knobs["seed"]] = s.seed
     if s.extra.strip():
         params.update(json.loads(s.extra))
-    if f.get("model_kind") and s.ia_model:
+    if _model_for(f, s.ia_model):
         params["model"] = s.ia_model
     files = [bpy.path.abspath(s.image_file)] if s.source == "file" and s.image_file else []
     src = s.source if s.source in ("viewport", "camera") else None
@@ -370,7 +357,7 @@ class IAB_PT_main(_Base, bpy.types.Panel):
 
 
 class IAB_OT_open_prefs(bpy.types.Operator):
-    """ImagineArt preferences: connection, permissions, fal key"""
+    """ImagineArt preferences: connection, permissions"""
     bl_idname = "iab.open_prefs"
     bl_label = "ImagineArt preferences"
     bl_options = {'INTERNAL'}
@@ -396,6 +383,18 @@ class IAB_OT_dismiss_job(bpy.types.Operator):
 _model_items_keep = []
 
 
+def _model_for(f, model):
+    """The picked model only where it belongs: a feature with its own list (3D) takes only those, an image or video
+    feature never takes a 3D one (the pick is shared across features)."""
+    if not model:
+        return ""
+    if f.get("models"):
+        return model if model in f["models"] else ""
+    if f.get("model_kind"):
+        return "" if any(model in (g.get("models") or []) for g in catalog.features()) else model
+    return ""
+
+
 def _pick_model_items(self, context):
     try:
         kind = _current_feature(context.scene.iab).get("model_kind")
@@ -403,7 +402,13 @@ def _pick_model_items(self, context):
         kind = None
     _model_items_keep.clear()
     _model_items_keep.append(("_", "ImagineArt default", "Let ImagineArt pick"))
-    for m in account.models(kind) if kind else []:
+    try:
+        own = _current_feature(context.scene.iab).get("models") or []
+    except AttributeError:
+        own = []
+    for i, m in enumerate(own):  # a fixed list (3D: list_options has no 3D catalog)
+        _model_items_keep.append((m, m + ("  (default)" if i == 0 else ""), ""))
+    for m in account.models(kind) if kind and not own else []:
         _model_items_keep.append((m["id"], m["id"] + ("  (default)" if m.get("default") else ""), ""))
     return _model_items_keep
 
@@ -713,8 +718,6 @@ def _blocker(context, f):
         b = account.state["balance"] or {}
         if f.get("premium") and "free" in str(b.get("plan") or "").lower():
             return "Needs a paid ImagineArt plan"
-    elif not jobs.fal_settings()[0]:
-        return "Needs a fal key (preferences)"
     if inp.get("prompt") and not inp.get("image_required") and not s.prompt.strip() and s.source == "none":
         return "Write a prompt"
     if inp.get("image_required") and s.source == "none":
@@ -742,8 +745,8 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
         if not f:
             return
         inp, knobs = f.get("inputs", {}), f.get("knobs", {})
-        if f.get("model_kind"):
-            col.operator("iab.pick_model", text=f"Model: {s.ia_model or 'ImagineArt default'}", icon='SHADERFX')
+        if f.get("model_kind") or f.get("models"):
+            col.operator("iab.pick_model", text=f"Model: {_model_for(f, s.ia_model) or 'ImagineArt default'}", icon='SHADERFX')
         if inp.get("prompt"):
             col.label(text="Text" if f.get("prompt_field") == "text" else "Prompt")
             col.prop(s, "prompt", text="")
@@ -787,13 +790,13 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
         row.scale_y = 1.5
         row.enabled = not why
         if f.get("provider") == "imagineart":
-            c = account.cost_of(f, s.ia_model)
+            c = account.cost_of(f, _model_for(f, s.ia_model))
             price = (f"~{c:g} credits" if c else "") if c is not None else ""
         else:
             price = _price_short(f)
         row.operator("iab.generate", text="Generate" + (f" · {price}" if price else ""), icon='PLAY')
         if f.get("provider") == "imagineart" and account.state.get("signed_in"):
-            c = account.cost_of(f, s.ia_model)
+            c = account.cost_of(f, _model_for(f, s.ia_model))
             bt = account.balance_text().split(" · ")[0]
             hint = ("Cost: from its last run" if c else "Cost: shown after its first run")
             col.label(text=f"{hint} · {bt}" if bt else hint, icon='INFO')
@@ -823,10 +826,6 @@ class IAB_PT_settings(_Base, bpy.types.Panel):
             return
         col.prop(p, "auto_connect")
         col.prop(p, "show_gallery")
-        col.separator()
-        col.label(text="3D, panoramas, mesh tools (fal):")
-        col.prop(p, "fal_key")
-        col.prop(p, "fal_base")
         col.operator("iab.open_prefs", text="All preferences", icon='PREFERENCES')
 
 
