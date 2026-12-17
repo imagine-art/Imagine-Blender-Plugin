@@ -3,7 +3,7 @@
 <img src="docs/logo_256.png" width="128" alt="ImagineArt for Blender logo">
 
 
-**Status 2026-12-16:** v0.14.0 (with MCP 0.14.0, protocol 7): redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
+**Status 2026-12-17:** v0.14.1 (with MCP 0.14.0, protocol 7): Studio fixes (prompt box in the view, settings in N, live view survives opening a file). Before that, v0.14.0: redesigned sidebar, Sign in button, model picker, no approval prompts. Tested on Blender 4.5.10 LTS, 5.1.0, 5.2.2 and 5.3.0 alpha (macOS) and 5.2.2 (Linux). Sky is premium (paid ImagineArt plans). New logo (rendered in Blender; `docs/logo_*.png`) in the panel header. One plugin for macOS, Windows and Linux.
 - **Scene pieces from a prompt** (Generate panel, gallery "use as input", agents):
   - **Texture to material:** a seamless texture tiled on the selected meshes at a real-world size, no UVs needed.
   - **Backdrop plate:** an image card that fills the camera's view far behind the scene. **Sky:** a 360 world.
@@ -151,6 +151,13 @@ GPL-3.0-or-later (see LICENSE), as Blender add-ons must be.
   History is in `history.json`.
 
 ## Decisions log
+- 2026-12-17 (0.14.1): Studio fixes from the owner's first try of 0.14.0 ("the n panel in studio isnt opening",
+  "there istn a clear designed prompt box", "the view in it isnt live"). A real prompt box at the bottom of the view
+  (click and type, 3 lines, Enter / Esc, Cmd/Ctrl+V; keys never reach Blender's shortcuts) holding Render Frame,
+  Render Shot and "..." (opens N). Settings back in the N sidebar, and N opens on its ImagineArt tab. The header is
+  only Live / Back to Live, Next and the sidebar toggle. Handlers and the refresh timer are persistent, so the
+  live view survives opening a file. Live From: Scene Camera (default) or 3D View. A long prompt shows its start
+  with "…" when you're not typing.
 - 2026-12-16 (0.14.0): Studio's controls move into its own editor header (owner: "why not just give it a prompt box
   with settings", "so the flow ... is simpler"): Live | prompt box + settings | Render Frame, Render Shot | Next menu;
   no sidebar; a strip of renders under the view. Add-ons cannot add entries to Blender's editor-type menu, so Studio

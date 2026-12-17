@@ -167,6 +167,18 @@ def _tick():
     sp = a.spaces[0]
     if getattr(sp, "show_region_tool_header", False):  # Blender's image tool bar has nothing for Studio
         sp.show_region_tool_header = False
+    # N opens on the ImagineArt tab: picked once each time the sidebar opens (the user can still switch tabs).
+    # The category only sticks after the sidebar has drawn (B-38), so retry until it reads back.
+    ui = next((r for r in a.regions if r.type == 'UI'), None)
+    if not sp.show_region_ui:
+        S["ui_tab_set"] = False
+    elif not S.get("ui_tab_set") and ui is not None and ui.width > 1:
+        try:
+            if ui.active_panel_category != "ImagineArt":
+                ui.active_panel_category = "ImagineArt"
+            S["ui_tab_set"] = ui.active_panel_category == "ImagineArt"
+        except Exception:
+            pass
     if bpy.context.scene.iab.studio_source == 'VIEW':  # following the 3D view: navigating it counts as a change
         v = commands._view3d()
         sig = tuple(round(x, 4) for row in v[2].data.view_matrix for x in row) if v and v[2].data else None
@@ -375,7 +387,15 @@ def _draw_prompt(box, s):
     if not text and not editing:
         _text(tx, y + h - 26 * s, "Describe the look, e.g. golden hour, wet cobblestones, 35 mm photo", size, C_DIM)
     else:
-        lines = _wrap_idx(text, size, tw)[-3:] if text else [(0, "")]
+        lines = _wrap_idx(text, size, tw) if text else [(0, "")]
+        if editing:  # typing: the three lines around the cursor
+            cur0 = min(S.get("cursor", len(text)), len(text))
+            k = next((n for n, (st, ln) in enumerate(lines) if st <= cur0 <= st + len(ln)), len(lines) - 1)
+            lo = max(0, min(k - 2, len(lines) - 3))
+            lines = lines[lo:lo + 3]
+        elif len(lines) > 3:  # not typing: the start of the prompt, with a mark that more follows
+            st, ln = lines[2]
+            lines = lines[:2] + [(st, ln.rstrip()[:max(0, len(ln.rstrip()) - 1)] + "…")]
         ty = y + h - 26 * s
         cur = min(S.get("cursor", len(text)), len(text))
         for st, ln in lines:
