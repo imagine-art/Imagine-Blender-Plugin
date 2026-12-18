@@ -447,6 +447,8 @@ def transform(args):
             o.location = [a + b for a, b in zip(o.location, loc)] if rel else loc
         if rot:
             r = [math.radians(x) for x in rot]
+            if o.rotation_mode in {'QUATERNION', 'AXIS_ANGLE'}:  # glTF imports use quaternions: Euler edits do nothing
+                o.rotation_mode = 'XYZ'
             o.rotation_euler = [a + b for a, b in zip(o.rotation_euler, r)] if rel else r
         if sc is not None:
             v = [float(sc)] * 3 if isinstance(sc, (int, float)) else _vec3(sc, "scale")
@@ -687,7 +689,7 @@ COMMANDS = {
 }
 
 # Staging commands (2026-12-18): light and looks, camera and checks, motion. Each module keeps its own COMMANDS.
-for _mod in ("looks", "cine", "motion"):
+for _mod in ("looks", "cine", "motion", "models"):
     try:
         COMMANDS.update(__import__(f"{__package__}.{_mod}", fromlist=["COMMANDS"]).COMMANDS)
     except ImportError:

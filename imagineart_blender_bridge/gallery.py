@@ -740,6 +740,8 @@ def _yaw(objs, deg):
     for n in objs:
         o = bpy.data.objects.get(n)
         if o is not None and (o.parent is None or o.parent.name not in objs):
+            if o.rotation_mode in {'QUATERNION', 'AXIS_ANGLE'}:  # glTF imports use quaternions
+                o.rotation_mode = 'XYZ'
             o.rotation_euler.z += math.radians(deg)
             o.location = Matrix.Rotation(math.radians(deg), 4, 'Z') @ o.location
 

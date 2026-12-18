@@ -462,7 +462,8 @@ def drive(args):
             w.matrix_world = mw
         _, wrot0, _ = _rest(w)
         bb = [Vector(c) for c in w.bound_box]
-        dims = [(max(c[i] for c in bb) - min(c[i] for c in bb)) * abs(w.scale[i]) for i in range(3)]
+        wsc = w.matrix_world.to_scale()  # world size: a wheel under a scaled car (a generated model) is scaled too
+        dims = [(max(c[i] for c in bb) - min(c[i] for c in bb)) * abs(wsc[i]) for i in range(3)]
         ax = dims.index(min(dims))
         radius = max(0.05, max(d for i, d in enumerate(dims) if i != ax) / 2)
         axle_local = Vector([1.0 if i == ax else 0.0 for i in range(3)])
@@ -720,7 +721,156 @@ def crowd(args):
             "objects": [r["object"] for r in out]}
 
 
+# ---------------- vehicle rig: a generated car is one mesh; give it wheels that turn and lights that light ----------------
+def _wheel_clusters(co, up_i, up_s, fwd_i, lat_i, bottom, H):
+    """The four tyre contact patches: the lowest vertices, split front/back and left/right."""
+    low = [c for c in co if c[up_i] * up_s < bottom + 0.06 * H]
+    if len(low) < 8:
+        raise ValueError("could not find the tyres (no contact patches at the bottom of the mesh)")
+    fmid = (min(c[fwd_i] for c in low) + max(c[fwd_i] for c in low)) / 2
+    lmid = (min(c[lat_i] for c in low) + max(c[lat_i] for c in low)) / 2
+    groups = {}
+    for c in low:
+        groups.setdefault((c[fwd_i] > fmid, c[lat_i] > lmid), []).append(c)
+    if len(groups) != 4:
+        raise ValueError(f"found {len(groups)} tyre patches, not 4")
+    return groups
+
+
+def vehicle_rig(args):
+    """args: {object, forward_axis: "+X"|"-X"|"+Y"|"-Y" (the car's front, local; same as drive), wheels?: true,
+    headlights?: true, taillights?: true, headlight_w?: 600, beam_deg?: 50}. Splits the four wheels out of a
+    single-mesh car (generated models are one mesh) as children that drive() spins, and adds headlight spots and red
+    taillights. Run it once, then drive with wheels = the returned names. Re-running keeps the wheels, redoes the lights."""
+    import bmesh, math
+    o = _obj(args["object"])
+    if o.type != 'MESH':
+        raise ValueError(f"{o.name} is not a mesh")
+    fwd_key = args.get("forward_axis")
+    if fwd_key not in AXES:
+        raise ValueError("forward_axis is required: the car's front as a local axis, " + ", ".join(AXES))
+    me = o.data
+    R = o.matrix_world.to_3x3().normalized()
+    up_i = max(range(3), key=lambda i: abs(R.col[i].z))
+    up_s = 1.0 if R.col[up_i].z >= 0 else -1.0
+    fwd = AXES[fwd_key]
+    fwd_i = 0 if abs(fwd.x) > 0.5 else 1
+    if fwd_i == up_i:
+        raise ValueError("forward_axis is the car's up axis: pick a horizontal one")
+    fwd_s = 1.0 if fwd[fwd_i] > 0 else -1.0
+    lat_i = 3 - up_i - fwd_i
+    co = [v.co.copy() for v in me.vertices]
+    ext = [(min(c[i] for c in co), max(c[i] for c in co)) for i in range(3)]
+    hs = [c[up_i] * up_s for c in co]
+    bottom, H = min(hs), max(hs) - min(hs)
+    L = ext[fwd_i][1] - ext[fwd_i][0]
+    W = ext[lat_i][1] - ext[lat_i][0]
+    tag = f"IA Wheel {o.name} "
+    wheels = [w for w in bpy.data.objects if w.name.startswith(tag) and w.parent == o]
+    made = []
+    if args.get("wheels", True) and not wheels:
+        groups = _wheel_clusters(co, up_i, up_s, fwd_i, lat_i, bottom, H)
+        hh = 0.06 * H
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.faces.ensure_lookup_table()
+        for (front, right), pts in sorted(groups.items()):
+            f0, f1 = min(c[fwd_i] for c in pts), max(c[fwd_i] for c in pts)
+            l0, l1 = min(c[lat_i] for c in pts), max(c[lat_i] for c in pts)
+            chord = (f1 - f0) / 2
+            r = max(0.045 * L, min(0.1 * L, (chord * chord + hh * hh) / (2 * hh)))
+            fc, hc = (f0 + f1) / 2, bottom + r
+            tw = max(l1 - l0, 0.08 * W)
+            if right:   # outer side is +lat: up to the body's edge
+                lo_l, hi_l = l0 - 0.25 * tw, ext[lat_i][1]
+            else:
+                lo_l, hi_l = ext[lat_i][0], l1 + 0.25 * tw
+            rr = (r * 1.04) ** 2
+            def inside(v):
+                c = v.co
+                return lo_l <= c[lat_i] <= hi_l and (c[fwd_i] - fc) ** 2 + (c[up_i] * up_s - hc) ** 2 <= rr
+            faces = [f for f in bm.faces if all(inside(v) for v in f.verts)]
+            if len(faces) < 20:
+                continue
+            centre = Vector((0.0, 0.0, 0.0))
+            centre[fwd_i], centre[lat_i], centre[up_i] = fc, (lo_l + hi_l) / 2 if False else (l0 + l1) / 2, hc * up_s
+            wb = bmesh.new()
+            vmap = {}
+            for f in faces:
+                vs = []
+                for v in f.verts:
+                    if v not in vmap:
+                        vmap[v] = wb.verts.new(v.co - centre)
+                    vs.append(vmap[v])
+                try:
+                    nf = wb.faces.new(vs)
+                    nf.material_index = f.material_index
+                    nf.smooth = f.smooth
+                except ValueError:
+                    pass
+            # carry the UVs so the generated texture stays on the tyre
+            uv_src = bm.loops.layers.uv.active
+            if uv_src is not None:
+                uv_dst = wb.loops.layers.uv.new(uv_src.name)
+                for f, nf in zip(faces, wb.faces):
+                    for la, lb in zip(f.loops, nf.loops):
+                        lb[uv_dst].uv = la[uv_src].uv
+            wm = bpy.data.meshes.new(f"{tag}{'F' if front == (fwd_s > 0) else 'R'}{'R' if right else 'L'}")
+            wb.to_mesh(wm)
+            wb.free()
+            for m in me.materials:
+                wm.materials.append(m)
+            w = bpy.data.objects.new(wm.name, wm)
+            for c in o.users_collection:
+                c.objects.link(w)
+            w.parent = o
+            w.matrix_parent_inverse.identity()
+            w.location = centre
+            bmesh.ops.delete(bm, geom=faces, context='FACES')
+            made.append(w)
+        bm.to_mesh(me)
+        bm.free()
+        me.update()
+        wheels = made
+    # lights: replace ours
+    ltag = f"IA Light {o.name} "
+    for x in [x for x in bpy.data.objects if x.name.startswith(ltag)]:
+        bpy.data.objects.remove(x, do_unlink=True)
+    lights = []
+    front_f = ext[fwd_i][1] if fwd_s > 0 else ext[fwd_i][0]
+    back_f = ext[fwd_i][0] if fwd_s > 0 else ext[fwd_i][1]
+    lc = (ext[lat_i][0] + ext[lat_i][1]) / 2
+    def add(name, kind, f, l, h, energy, color, aim=None, size=None):
+        ld = bpy.data.lights.new(ltag + name, kind)
+        ld.energy, ld.color = energy, color
+        if kind == 'SPOT':
+            ld.spot_size, ld.spot_blend = math.radians(float(args.get("beam_deg", 50))), 0.45
+        ld.shadow_soft_size = 0.04
+        lo_ = bpy.data.objects.new(ltag + name, ld)
+        for c in o.users_collection:
+            c.objects.link(lo_)
+        lo_.parent = o
+        lo_.matrix_parent_inverse.identity()
+        p = Vector((0.0, 0.0, 0.0)); p[fwd_i], p[lat_i], p[up_i] = f, l, h * up_s
+        lo_.location = p
+        if aim is not None:
+            lo_.rotation_euler = aim.to_track_quat('-Z', 'Z' if up_i == 2 else 'Y').to_euler()
+        lights.append(lo_.name)
+    if args.get("headlights", True):
+        d = Vector((0.0, 0.0, 0.0)); d[fwd_i] = fwd_s; d[up_i] = -0.1 * up_s
+        for side, k in (("Head L", -1), ("Head R", 1)):
+            add(side, 'SPOT', front_f - fwd_s * 0.02 * L, lc + k * 0.32 * W, bottom + 0.42 * H,
+                float(args.get("headlight_w", 600)), (1.0, 0.93, 0.82), aim=d)
+    if args.get("taillights", True):
+        for side, k in (("Tail L", -1), ("Tail R", 1)):
+            add(side, 'POINT', back_f + fwd_s * 0.02 * L, lc + k * 0.34 * W, bottom + 0.55 * H, 6.0, (1.0, 0.05, 0.02))
+    o["ia_vehicle_forward"] = fwd_key
+    return {"object": o.name, "wheels": [w.name for w in wheels], "split_now": [w.name for w in made],
+            "lights": lights, "note": "drive it with wheels = these names (and the same forward_axis)"}
+
+
 COMMANDS = {
+    "vehicle_rig": (vehicle_rig, "edit"),
     "drive": (drive, "edit"),
     "walk": (walk, "edit"),
     "spin": (spin, "edit"),
