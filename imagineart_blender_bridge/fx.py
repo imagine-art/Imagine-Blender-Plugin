@@ -41,6 +41,7 @@ PKINDS = ("rigid", "cloth", "destruction", "clear")
 GEOM = {'MESH', 'CURVE', 'FONT', 'SURFACE', 'META'}
 
 # camera-space box per kind: (size x, size y, size z, metres in front of the camera), particles per m3 at intensity 1
+NEAR_CLEAR = {"rain": 2.5, "snow": 1.2, "leaves": 1.5, "dust": 0.6}  # metres kept clear around the lens
 BOX = {"rain": ((26, 26, 16, 9.0), 1.6), "snow": ((18, 18, 11, 6.5), 2.6), "dust": ((9, 9, 5, 3.5), 14.0),
        "leaves": ((16, 16, 9, 6.0), 0.25), "fireflies": ((16, 16, 4, 6.0), 0.06)}
 CAP = 60000
@@ -669,6 +670,13 @@ def _system(kind, key, args, coll):
     box = g.objinfo(box_e)
     cam_info = g.objinfo(cam) if (cam is not None and kind in ("dust", "fireflies", "steam")) else None
     pts, inst, rot, scale = _build_points(g, kind, n, box, size, wind, inten, seed, gz, cam_info, start, end)
+    clear = NEAR_CLEAR.get(kind)
+    if clear and mode == "camera" and box_e.parent is not None:
+        # nothing at the lens: a drop a few centimetres from the camera renders as a thick white pole (2026-12-18)
+        lens = g.objinfo(box_e.parent)
+        d = g.v("LENGTH", g.v("SUBTRACT", g.pos(), g.out(lens, "Location")))
+        pts = g.out(g.node("GeometryNodeDeleteGeometry", {"Geometry": pts, "Selection": g.m("LESS_THAN", d, clear)},
+                           domain='POINT'))
     iop = g.node("GeometryNodeInstanceOnPoints", {"Points": pts, "Instance": inst, "Rotation": rot, "Scale": scale})
     geo = g.out(g.node("GeometryNodeRealizeInstances", {"Geometry": g.out(iop)}))
     mat = _material(kind, key)

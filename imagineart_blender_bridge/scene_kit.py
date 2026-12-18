@@ -509,14 +509,25 @@ def make_facade(path, objects, tile=None, label="", windows=None, glow=None, lit
     lo, hi = _window_thresholds(img)
     sep = _n(nt, "ShaderNodeSeparateColor", f"{t} window rgb", (-1000, -1350))
     nt.links.new(raw, sep.inputs["Color"])
-    vmax = _math(nt, f"{t} window brightest", 'MAXIMUM', _math(nt, f"{t} window brightest rg", 'MAXIMUM',
-                                                                sep.outputs[0], sep.outputs[1], (-800, -1100)),
-                 sep.outputs[2], (-650, -1100))
+    # luminance x (a floor + warm-and-amber): a lit pane is bright AND amber (green well above blue); red brick is
+    # warm but has little green, so it no longer reads as a lit window (2026-12-18: whole brick walls glowed)
+    bw = _n(nt, "ShaderNodeRGBToBW", f"{t} window luminance", (-800, -1100))
+    nt.links.new(raw, bw.inputs[0])
+    vmax = bw.outputs[0]
     warm = _math(nt, f"{t} window warmth", 'SUBTRACT', sep.outputs[0], sep.outputs[2], (-800, -1350))
-    wr = _n(nt, "ShaderNodeMapRange", f"{t} window warm", (-650, -1350))
-    wr.inputs["From Min"].default_value, wr.inputs["From Max"].default_value = 0.0, WARM_SPAN
+    wr0 = _n(nt, "ShaderNodeMapRange", f"{t} window warm span", (-650, -1350))
+    wr0.inputs["From Min"].default_value, wr0.inputs["From Max"].default_value = 0.0, WARM_SPAN
+    nt.links.new(warm, wr0.inputs["Value"])
+    gr = _math(nt, f"{t} window amber", 'DIVIDE', sep.outputs[1],
+               _math(nt, f"{t} window red floor", 'MAXIMUM', sep.outputs[0], 1e-4, (-900, -1500)), (-800, -1500))
+    gm = _n(nt, "ShaderNodeMapRange", f"{t} window amber span", (-650, -1500))
+    gm.inputs["From Min"].default_value, gm.inputs["From Max"].default_value = AMBER[0], AMBER[1]
+    nt.links.new(gr, gm.inputs["Value"])
+    wg = _math(nt, f"{t} window warm amber", 'MULTIPLY', wr0.outputs["Result"], gm.outputs["Result"], (-500, -1400))
+    wr = _n(nt, "ShaderNodeMapRange", f"{t} window warm", (-400, -1400))
+    wr.inputs["From Min"].default_value, wr.inputs["From Max"].default_value = 0.0, 1.0
     wr.inputs["To Min"].default_value, wr.inputs["To Max"].default_value = COOL_WEIGHT, 1.0
-    nt.links.new(warm, wr.inputs["Value"])
+    nt.links.new(wg, wr.inputs["Value"])
     score = _math(nt, f"{t} window score", 'MULTIPLY', vmax, wr.outputs["Result"], (-500, -1100))
     br = _n(nt, "ShaderNodeMapRange", f"{t} window mask", (-350, -1100))
     br.interpolation_type = 'SMOOTHSTEP'
@@ -569,9 +580,10 @@ def make_facade(path, objects, tile=None, label="", windows=None, glow=None, lit
             **({"bay_m": round(tile / bays, 3), "storey_m": round(tile / a / storeys, 3)} if align else {})}
 
 
-WARM_SPAN, COOL_WEIGHT = 0.2, 0.45  # (R - B) for full warmth; how much a neutral or cool pixel counts
-WINDOW_SHARE = (0.80, 0.94)  # glow starts at this score percentile and is full at the second
-WINDOW_FLOOR = 0.12  # never glow below this score (linear), so a dark texture's walls stay dark
+WARM_SPAN, COOL_WEIGHT = 0.3, 0.25  # (R - B) for full warmth; how much a neutral or cool pixel counts
+AMBER = (0.25, 0.7)  # G / R: red brick ~0.15, an amber or yellow lit pane 0.45-0.8
+WINDOW_SHARE = (0.85, 0.96)  # glow starts at this score percentile and is full at the second
+WINDOW_FLOOR = 0.22  # never glow below this score (linear luminance x warmth), so walls stay dark
 
 
 def _window_thresholds(img):
@@ -584,8 +596,9 @@ def _window_thresholds(img):
         rgb = px.reshape(-1, 4)[::3, :3].astype(np.float64)
         if not img.is_float and img.colorspace_settings.name.lower().startswith("srgb"):
             rgb = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
-        warm = np.clip((rgb[:, 0] - rgb[:, 2]) / WARM_SPAN, 0, 1) * (1 - COOL_WEIGHT) + COOL_WEIGHT
-        score = rgb.max(1) * warm
+        warm = np.clip((rgb[:, 0] - rgb[:, 2]) / WARM_SPAN, 0, 1)
+        amber = np.clip((rgb[:, 1] / np.maximum(rgb[:, 0], 1e-4) - AMBER[0]) / (AMBER[1] - AMBER[0]), 0, 1)
+        score = (rgb @ np.array([0.2126, 0.7152, 0.0722])) * (COOL_WEIGHT + (1 - COOL_WEIGHT) * warm * amber)
         lo, hi = (float(np.percentile(score, q * 100)) for q in WINDOW_SHARE)
         lo = min(lo, hi * 0.85)  # windows that are one flat colour still get a soft ramp
     except Exception:

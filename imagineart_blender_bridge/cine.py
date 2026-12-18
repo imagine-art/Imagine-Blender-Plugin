@@ -702,8 +702,23 @@ def frame_check(args):
     hero_min = float(args.get("hero_min_pct", 8.0))
     min_seen = float(args.get("min_seen", 0.25))
     hero_seen = float(args.get("hero_seen", 0.9))
+    # a film cut with timeline markers (timeline.sequence) switches cameras: unless one was named, judge every frame
+    # through the camera that is live at that frame (2026-12-18: one camera judged a 3-shot film, "hero seen 0.4")
+    seq = None
+    if not args.get("camera"):
+        marks = sorted(((m.frame, m.camera) for m in sc.timeline_markers if m.camera is not None), key=lambda t: t[0])
+        if len({c.name for _f, c in marks}) >= 2:
+            seq = marks
+
+    def live_cam(f):
+        c = seq[0][1]
+        for fr, cc in seq:
+            if fr <= f:
+                c = cc
+        return c
     heroes = [_obj(n).name for n in (args.get("heroes") or [])] or \
-        [n for n in _shot_targets(cam) if n in bpy.data.objects]
+        list(dict.fromkeys(n for c in ([c for _f, c in seq] if seq else [cam]) for n in _shot_targets(c)
+                           if n in bpy.data.objects))
     if args.get("objects"):
         subjects = [_obj(n) for n in args["objects"]]
         others = []
@@ -713,7 +728,7 @@ def frame_check(args):
                     or o.name in heroes or _is_card(o) or o.get("ia_kind")]
         subjects += [bpy.data.objects[n] for n in heroes if bpy.data.objects[n] not in subjects]
         others = [o for o in vis if o not in subjects]
-    frames = _frames_arg(args.get("frames"), sc)
+    frames = _frames_arg(args.get("frames") or ({"samples": max(5, 3 * len(seq))} if seq else None), sc)  # 3 per shot
     frame0 = sc.frame_current
     found = {}
     ev = {o.name: [] for o in subjects}          # per-frame subject problems, judged per mode after the loop
@@ -733,6 +748,8 @@ def frame_check(args):
     try:
         for f in frames:
             sc.frame_set(f)
+            if seq:
+                cam = live_cam(f)
             dg = bpy.context.evaluated_depsgraph_get()
             mw = cam.matrix_world
             cpos = mw.translation.copy()
@@ -872,7 +889,7 @@ def frame_check(args):
                 for e in es:
                     note(o, *e)
     rows = sorted(found.values(), key=lambda r: (r["object"], r["problem"]))
-    res = {"pass": not rows, "camera": cam.name, "frames": frames, "checked": len(subjects) + len(others),
+    res = {"pass": not rows, "camera": cam.name if not seq else [c.name for _f, c in seq], "frames": frames, "checked": len(subjects) + len(others),
            "subjects": [o.name for o in subjects][:50], "heroes": heroes, "mode": mode, "camera_moves": cam_moves,
            "seen": dict(list(seen_rep.items())[:50]), "problems": rows, "fixes": [r["fix"] for r in rows]}
     if shot_names and mode == "auto" and len(shot_names) < len(subjects):

@@ -825,7 +825,7 @@
    "import": "model",
    "price": "ImagineArt credits",
    "timeout": 1800,
-   "note": "Beta 2026-12-18: production's generate_3d lists hi3d-3.0-multi-view with 1 to 4 image_url views (front, back, left, right). Dev refused it on 2026-12-17 ('views is a required parameter'). Verify one paid run on production before advertising it; drop beta then.",
+   "note": "Hidden 2026-12-18: production (like dev) refuses every call with 'views is a required parameter' (an ImagineArt server bug, reported). Un-hide when a real run passes.",
    "beta": true,
    "settings_schema": {
     "hi3d-3.0-multi-view": [
@@ -930,7 +930,8 @@
      }
     }
    },
-   "default_preset": "standard"
+   "default_preset": "standard",
+   "hidden": true
   }
  ]
 }

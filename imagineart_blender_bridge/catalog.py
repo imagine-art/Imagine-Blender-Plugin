@@ -68,4 +68,7 @@ def brief(f):
             "knobs": sorted(f.get("knobs", {})), "result": f.get("import"), "price": f.get("price", ""),
             "service": "ImagineArt",
             **({"premium": "needs a paid ImagineArt plan"} if f.get("premium") else {}),
-            **({"license": f["license"]} if f.get("license") else {})}
+            **({"license": f["license"]} if f.get("license") else {}),
+            **({"models": f["models"]} if f.get("models") else {}),
+            **({"presets": f["presets"], "default_preset": f.get("default_preset")} if f.get("presets") else {}),
+            **({"beta": True} if f.get("beta") else {})}
