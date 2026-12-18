@@ -157,10 +157,12 @@ def _metric_coords(nt, tag, x, y, world_z=False):
     return c.outputs["Vector"]
 
 
-def _variant(nt, tag, coords, rand, salt, tile_u, tile_v, img, blend, x, y, flip=True, z_offset=True, fixed=None):
+def _variant(nt, tag, coords, rand, salt, tile_u, tile_v, img, blend, x, y, flip=True, z_offset=True, fixed=None,
+             quantize=None):
     """One box-projected look-up of the image at tile_u x tile_v metres, moved by a per-object random offset and,
     when flip, mirrored or turned 180 degrees per object. Only sign flips: directional patterns (planks, bricks,
-    courses) stay level, and nothing is stretched."""
+    courses) stay level, and nothing is stretched. quantize = n: the sideways random offset moves in whole 1/n
+    repeats only (a facade's bays stay on the building's corners)."""
     def frac(k, i):
         return _math(nt, f"{tag} rand {i}", 'FRACT', _math(nt, f"{tag} rand {i} x", 'MULTIPLY', rand, k,
                                                              (x - 400, y - 60 * i)), loc=(x - 220, y - 60 * i))
@@ -178,8 +180,11 @@ def _variant(nt, tag, coords, rand, salt, tile_u, tile_v, img, blend, x, y, flip
         else:
             nt.links.new(_math(nt, f"{tag} scale {i}", 'DIVIDE', s, t, (x + 260, y - 300 - 60 * i)), scl.inputs[i])
     off = _n(nt, "ShaderNodeCombineXYZ", f"{tag} offset", (x + 260, y + 120))
-    nt.links.new(frac(31.7 + salt, 2), off.inputs[0])
-    nt.links.new(frac(57.3 + salt, 3), off.inputs[1])
+    for i, k in ((0, 31.7), (1, 57.3)):
+        o = frac(k + salt, 2 + i)
+        if quantize:
+            o = _math(nt, f"{tag} whole bays {i}", 'SNAP', o, 1.0 / float(quantize), (x + 100, y + 200 + 60 * i))
+        nt.links.new(o, off.inputs[i])
     if z_offset:
         nt.links.new(frac(83.9 + salt, 4), off.inputs[2])
     off_out = off.outputs["Vector"]
@@ -437,26 +442,51 @@ def make_material(path, objects, tile=1.0, label=""):
 FACADE_TILE = 12.0  # metres one facade repeat covers by default: the prompt asks for 4 storeys x 4 bays (3 m each)
 
 
-def make_facade(path, objects, tile=None, label="", windows=None, glow=None, lit=None):
+def make_facade(path, objects, tile=None, label="", windows=None, glow=None, lit=None, align=None):
     """A generated facade on building meshes: box projection in the building's own metres with floors measured
     from the ground (place.tile = metres one repeat spans across; its height follows the image's aspect), a
     per-building sideways offset and tint, roughness/bump from the albedo, and lit windows: emission from the
     texture's own bright, warm pixels times the material property ia_window_glow (0 by day; looks.py raises it at
     night). windows = [bays, storeys] per repeat switches whole windows on and off at random (ia_window_lit = the
-    share that is lit). Re-running with the same file and tile rebuilds in place."""
+    share that is lit). align = {bays, storeys, phase: [u, v]} (from facade_grid): the per-building sideways offset
+    moves in whole bays and the repeat is shifted so a pier sits on each object's own corner (x = y = 0 in object
+    space) and a floor line on the ground (z = 0), so a building whose walls are whole bays long shows whole windows
+    on every side. Re-running with the same file and tile rebuilds in place."""
     obs = _meshes(objects)
     tile = max(0.5, float(tile or FACADE_TILE))
     img = _image(path)
     a = _aspect(img)
-    mat, nt = _reuse_material("facade", path, f"tile={tile:g};windows={windows}",
+    key = f"tile={tile:g};windows={windows}"
+    if align:
+        bays, storeys = int(align["bays"]), int(align["storeys"])
+        pu, pv = (list(align.get("phase") or (0.0, 0.0)) + [0.0, 0.0])[:2]
+        key += f";align={bays}x{storeys}@{pu:.3f},{pv:.3f}"
+    mat, nt = _reuse_material("facade", path, key,
                               f"IA Facade {label or os.path.splitext(os.path.basename(path))[0]}")
     mat["ia_facade"] = True
+    if align:
+        mat["ia_bay_m"], mat["ia_storey_m"] = tile / bays, tile / a / storeys
     bsdf = _bsdf(nt)
     t = "IA Facade"
     co = _metric_coords(nt, f"{t} coords", -2600, 300, world_z=True)
     info = _n(nt, "ShaderNodeObjectInfo", f"{t} object", (-2600, 700))
     rnd = info.outputs["Random"]
-    tex, mp = _variant(nt, t, co, rnd, 0.0, tile, tile / a, img, 0.04, -1600, 400, flip=False, z_offset=False)
+    tex, mp = _variant(nt, t, co, rnd, 0.0, tile, tile / a, img, 0.04, -1600, 400, flip=False, z_offset=False,
+                       fixed=(pu, pu, pv) if align else None, quantize=bays if align else None)
+    if align:  # box projection mirrors u on the -X / -Y faces; negate it there first so piers hit every corner
+        on = _n(nt, "ShaderNodeTexCoord", f"{t} object normal", (-1600, 900))
+        sp = _n(nt, "ShaderNodeSeparateXYZ", f"{t} normal split", (-1400, 900))
+        nt.links.new(on.outputs["Normal"], sp.inputs[0])
+        sg = _n(nt, "ShaderNodeCombineXYZ", f"{t} face sign", (-1000, 900))
+        for i, axis in ((0, 1), (1, 0)):  # u of a Y face is x; u of an X face is y
+            ge = _math(nt, f"{t} face sign {i} test", 'GREATER_THAN', sp.outputs[axis], -1e-4, (-1200, 980 - 80 * i))
+            nt.links.new(_math(nt, f"{t} face sign {i}", 'MULTIPLY_ADD', ge, 2.0, (-1100, 980 - 80 * i), -1.0),
+                         sg.inputs[i])
+        sg.inputs[2].default_value = 1.0
+        un = _n(nt, "ShaderNodeVectorMath", f"{t} unmirrored", (-1000, 600), 'MULTIPLY')
+        nt.links.new(mp.outputs["Vector"], un.inputs[0])
+        nt.links.new(sg.outputs["Vector"], un.inputs[1])
+        nt.links.new(un.outputs["Vector"], tex.inputs["Vector"])
     # per-building tint: value 0.9..1.08, hue +-0.012, and a slow drift across big walls
     hue = _math(nt, f"{t} hue", 'MULTIPLY_ADD', rnd, 0.024, (-700, 700), 0.488)
     per_tile = _n(nt, "ShaderNodeVectorMath", f"{t} in tiles", (-1100, -500), 'SCALE')
@@ -497,7 +527,13 @@ def make_facade(path, objects, tile=None, label="", windows=None, glow=None, lit
         bays, storeys = (list(windows) + [windows[0]])[:2] if isinstance(windows, (list, tuple)) else (windows, windows)
         cells = _n(nt, "ShaderNodeVectorMath", f"{t} window cells", (-1000, -1650), 'MULTIPLY')
         cells.inputs[1].default_value = (float(bays), float(bays), float(storeys))
-        nt.links.new(mp.outputs["Vector"], cells.inputs[0])
+        if align:  # cells bounded by the piers and floor lines, not by the image's edges
+            sh = _n(nt, "ShaderNodeVectorMath", f"{t} window cells from piers", (-1200, -1650), 'SUBTRACT')
+            nt.links.new(mp.outputs["Vector"], sh.inputs[0])
+            sh.inputs[1].default_value = (pu, pu, pv)
+            nt.links.new(sh.outputs["Vector"], cells.inputs[0])
+        else:
+            nt.links.new(mp.outputs["Vector"], cells.inputs[0])
         fl = _n(nt, "ShaderNodeVectorMath", f"{t} window cell id", (-800, -1650), 'FLOOR')
         nt.links.new(cells.outputs["Vector"], fl.inputs[0])
         wn = _n(nt, "ShaderNodeTexWhiteNoise", f"{t} window dice", (-600, -1650))
@@ -529,7 +565,8 @@ def make_facade(path, objects, tile=None, label="", windows=None, glow=None, lit
     return {"did": "facade", "material": mat.name, "objects": [o.name for o in obs], "tile_m": tile,
             "window_score": [lo, hi],
             "storey_band_m": round(tile / a, 2), "windows": list(windows) if isinstance(windows, (list, tuple)) else windows,
-            "glow_property": "ia_window_glow", "glow": float(mat["ia_window_glow"])}
+            "glow_property": "ia_window_glow", "glow": float(mat["ia_window_glow"]),
+            **({"bay_m": round(tile / bays, 3), "storey_m": round(tile / a / storeys, 3)} if align else {})}
 
 
 WARM_SPAN, COOL_WEIGHT = 0.2, 0.45  # (R - B) for full warmth; how much a neutral or cool pixel counts
@@ -796,3 +833,350 @@ def build(mode, path, place=None, label=""):
     if mode == "sound":
         return add_sound(path, p.get("frame"), label)
     raise ValueError(f"unknown scene piece {mode}")
+
+
+# ---------------- facade grid (bays, storeys, where the piers and floor lines are) ----------------
+def _period(prof, lo, hi):
+    """Repeats per image of a 1-D profile: the strongest FFT bin in [lo, hi]. The profile is how much each row (or
+    column) varies across, so brick courses and stone joints (high frequencies, outside the range) do not count."""
+    import numpy as np
+    p = np.asarray(prof, np.float64)
+    p = p - p.mean()
+    f = np.abs(np.fft.rfft(p)) ** 2
+    hi = min(hi, len(f) - 1)
+    if hi < lo or f[lo:hi + 1].max() <= 0:
+        return None
+    return int(lo + int(np.argmax(f[lo:hi + 1])))
+
+
+def _phase(prof, k):
+    """Where, as a fraction of the image, the quietest band of a k-periodic profile is (its centre)."""
+    import numpy as np
+    n = len(prof)
+    per = n / float(k)
+    bins = max(4, int(round(per)))
+    acc = np.zeros(bins)
+    cnt = np.zeros(bins)
+    for i, v in enumerate(prof):
+        b = int((i % per) / per * bins) % bins
+        acc[b] += v
+        cnt[b] += 1
+    folded = acc / np.maximum(cnt, 1)
+    sm = np.convolve(np.concatenate([folded, folded, folded]), np.ones(3) / 3, "same")[bins:2 * bins]
+    return float((int(np.argmin(sm)) + 0.5) / bins * per / n)
+
+
+def facade_grid(path):
+    """Read a generated facade's rhythm from its pixels: {bays, storeys} per repeat and phase [u, v] (fractions of
+    the image) of a pier's centre and of a floor line (the quiet band between window rows), so code can size walls
+    in whole bays and put floors on the ground. Rows through windows vary a lot across; piers and spandrels do not.
+    Returns None when the image has no clear grid."""
+    try:
+        import numpy as np
+        img = _image(path)
+        w, h = img.size[0], img.size[1]
+        if w < 32 or h < 32:
+            return None
+        px = np.empty(w * h * 4, np.float32)
+        img.pixels.foreach_get(px)
+        L = px.reshape(h, w, 4)[..., :3].mean(2).astype(np.float64)  # rows bottom first
+        s = max(1, max(w, h) // 512)
+        L = L[:h // s * s, :w // s * s].reshape(h // s, s, w // s, s).mean((1, 3))
+        rows, cols = L.std(1), L.std(0)  # variation across each row / down each column
+        ky = _period(rows, 2, 16)  # storeys per image
+        kx = _period(cols, 2, 32)  # bays per image
+        if not kx or not ky:
+            return None
+        return {"bays": kx, "storeys": ky, "phase": [round(_phase(cols, kx), 4), round(_phase(rows, ky), 4)],
+                "aspect": round(w / h, 4)}
+    except Exception:
+        return None
+
+
+# ---------------- weathering ----------------
+WEATHER = "IA Weather"
+WEATHER_EFFECTS = ("dirt", "edges", "wet", "streaks", "kerb")
+WEATHER_DEFAULTS = {"dirt": 0.5, "edges": 0.5, "wet": 0.3, "streaks": 0.5, "kerb": 0.5}
+GRIME = (0.30, 0.27, 0.23, 1.0)  # multiplied in where dirt gathers (a warm dark grey, not black)
+
+
+def _weather_targets(target):
+    """Materials from material names/datablocks or objects (an instancer's collection counts too)."""
+    items = target if isinstance(target, (list, tuple, set)) else [target]
+    mats, missing = [], []
+
+    def add(m):
+        if m is not None and m not in mats:
+            mats.append(m)
+
+    def from_obj(o):
+        if o.type == 'MESH':
+            for sl in o.material_slots:
+                add(sl.material)
+        if o.instance_type == 'COLLECTION' and o.instance_collection:
+            for x in o.instance_collection.all_objects:
+                from_obj(x)
+    for it in items:
+        if isinstance(it, bpy.types.Material):
+            add(it)
+        elif isinstance(it, bpy.types.Object):
+            from_obj(it)
+        elif isinstance(it, str):
+            if bpy.data.materials.get(it) is not None:
+                add(bpy.data.materials[it])
+            elif bpy.data.objects.get(it) is not None:
+                from_obj(bpy.data.objects[it])
+            else:
+                missing.append(it)
+    if missing:
+        import difflib
+        pool = [m.name for m in bpy.data.materials] + [o.name for o in bpy.data.objects]
+        near = [n for x in missing for n in difflib.get_close_matches(x, pool, n=2)]
+        raise KeyError(f"no material or object named {missing}" + (f" (did you mean {near}?)" if near else ""))
+    return mats
+
+
+def _weather_remove(mat):
+    """Take this material's weathering out: its consumers go back to the original sources. True if there was any."""
+    nt = mat.node_tree
+    if nt is None:
+        return False
+    import json
+    rec = json.loads(mat.get("ia_weather_src", "{}"))
+    ours = [n for n in nt.nodes if n.name.startswith(WEATHER)]
+    for ch, src in rec.items():
+        out = nt.nodes.get(f"{WEATHER} out {ch}")
+        fn = nt.nodes.get(src[0]) if src else None
+        fs = _sock(fn.outputs, src[1]) if fn is not None else None
+        if out is not None:
+            for lk in list(out.outputs[0].links):
+                ts = lk.to_socket
+                if lk.to_node.name.startswith(WEATHER):
+                    continue
+                nt.links.remove(lk)
+                if fs is not None:
+                    nt.links.new(fs, ts)
+        # looks.py remembers what fed the sockets it spliced: point those records past us, to the original
+        for k in [k for k in mat.keys() if k.startswith("ia_look_")]:
+            try:
+                r = json.loads(mat[k])
+                changed = False
+                for e in r:
+                    if e[2] == f"{WEATHER} out {ch}":
+                        e[2], e[3] = (src[0], src[1]) if src else (None, None)
+                        changed = True
+                if changed:
+                    mat[k] = json.dumps(r)
+            except Exception:
+                pass
+    for n in ours:
+        nt.nodes.remove(n)
+    had = bool(ours) or "ia_weather_src" in mat.keys()
+    for k in ("ia_weather_src", "ia_weather"):
+        if k in mat.keys():
+            del mat[k]
+    return had
+
+
+def _weather_build(mat, st, ground=0.0):
+    """Splice the weathering chain between the Principled BSDF and what fed its Base Color and Roughness."""
+    import json
+    nt = mat.node_tree
+    b = _bsdf(nt)
+    if b is None:
+        return False
+    T = WEATHER
+    bx, by = b.location.x - 900, b.location.y - 900
+    rec = {}
+    srcs = {}
+    for ch, ident in (("color", "Base Color"), ("roughness", "Roughness")):
+        sock = _sock(b.inputs, ident) if any(s.identifier == ident for s in b.inputs) else b.inputs[ident]
+        lk = sock.links[0] if sock.is_linked else None
+        rec[ch] = [lk.from_node.name, lk.from_socket.identifier] if lk else None
+        srcs[ch] = (sock, lk.from_socket if lk else None, sock.default_value if not lk else None)
+    # ---- inputs: world position, height above the ground (where street grime gathers), normal ----
+    geo = _n(nt, "ShaderNodeNewGeometry", f"{T} geometry", (bx - 1600, by))
+    pz = _n(nt, "ShaderNodeSeparateXYZ", f"{T} position split", (bx - 1400, by))
+    nt.links.new(geo.outputs["Position"], pz.inputs[0])
+    height = _math(nt, f"{T} height", 'SUBTRACT', pz.outputs["Z"], float(ground), (bx - 1200, by))
+    nz = _n(nt, "ShaderNodeSeparateXYZ", f"{T} normal split", (bx - 1400, by - 500))
+    nt.links.new(geo.outputs["Normal"], nz.inputs[0])
+    az = _math(nt, f"{T} normal z abs", 'ABSOLUTE', nz.outputs["Z"], None, (bx - 1200, by - 500))
+
+    def ramp(tag, v, a, c, lo=0.0, hi=1.0, at=(0, 0)):
+        m = _n(nt, "ShaderNodeMapRange", f"{T} {tag}", at)
+        m.interpolation_type = 'SMOOTHSTEP'
+        m.inputs["From Min"].default_value, m.inputs["From Max"].default_value = a, c
+        m.inputs["To Min"].default_value, m.inputs["To Max"].default_value = lo, hi
+        nt.links.new(v, m.inputs["Value"])
+        return m.outputs["Result"]
+
+    up = ramp("up", nz.outputs["Z"], 0.7, 0.95, at=(bx - 1000, by - 500))  # floors, roofs, roads
+    wall = ramp("wall", az, 0.3, 0.6, 1.0, 0.0, at=(bx - 1000, by - 650))  # walls, kerb faces
+
+    def noise(tag, scale, a, c, at, vec=None, detail=3.0):
+        nzn = _n(nt, "ShaderNodeTexNoise", f"{T} {tag} noise", at)
+        nzn.inputs["Scale"].default_value, nzn.inputs["Detail"].default_value = scale, detail
+        nt.links.new(vec or geo.outputs["Position"], nzn.inputs["Vector"])
+        return ramp(f"{tag} noise range", nzn.outputs[0], a, c, at=(at[0] + 200, at[1]))
+
+    def mul(tag, *vals, at=(0, 0)):
+        out = vals[0]
+        for i, v in enumerate(vals[1:]):
+            out = _math(nt, f"{T} {tag} {i}", 'MULTIPLY', out, v, (at[0] + 150 * i, at[1]))
+        return out
+    masks = {}
+    if st.get("dirt", 0) > 0:  # grime gathering at the base of walls; patchy on the ground
+        base = ramp("dirt base", height, 0.0, 3.2, 1.0, 0.0, at=(bx - 1000, by + 200))
+        patch = noise("dirt", 0.35, 0.3, 0.75, (bx - 1000, by + 450))
+        wall_dirt = mul("dirt wall", wall, base, _math(nt, f"{T} dirt soft", 'MULTIPLY_ADD', patch, 0.6, (bx - 600, by + 450), 0.4),
+                        at=(bx - 450, by + 300))
+        ground_dirt = mul("dirt ground", up, patch, 0.55, at=(bx - 450, by + 450))
+        masks["dirt"] = _math(nt, f"{T} dirt mask", 'MAXIMUM', wall_dirt, ground_dirt, (bx, by + 350))
+    if st.get("streaks", 0) > 0:  # long vertical runs under the window sills, on walls only
+        st_vec = _n(nt, "ShaderNodeVectorMath", f"{T} streak stretch", (bx - 1200, by + 800), 'MULTIPLY')
+        nt.links.new(geo.outputs["Position"], st_vec.inputs[0])
+        st_vec.inputs[1].default_value = (1.4, 1.4, 0.05)
+        runs = noise("streaks", 1.0, 0.45, 0.68, (bx - 1000, by + 800), st_vec.outputs["Vector"], detail=4.0)
+        storey = float(mat.get("ia_storey_m", 3.4))
+        sill = _math(nt, f"{T} under sill", 'FRACT', _math(nt, f"{T} storey phase", 'DIVIDE',
+                     _math(nt, f"{T} from sill", 'SUBTRACT', height, 0.9, (bx - 1000, by + 1000)), storey,
+                     (bx - 850, by + 1000)), None, (bx - 700, by + 1000))
+        fade = _math(nt, f"{T} streak fade", 'POWER', sill, 1.6, (bx - 550, by + 1000))  # strongest just below a sill
+        masks["streaks"] = mul("streak mask", wall, runs, _math(nt, f"{T} streak floor", 'MULTIPLY_ADD', fade, 0.7,
+                                                                  (bx - 400, by + 1000), 0.3), at=(bx - 250, by + 850))
+    if st.get("wet", 0) > 0:  # puddles on what faces up, and a damp sheen on all of it
+        masks["wet"] = mul("wet mask", up, noise("wet", 0.28, 0.56, 0.64, (bx - 1000, by - 900)), at=(bx - 450, by - 900))
+        masks["damp"] = mul("damp mask", up, st["wet"], at=(bx - 450, by - 1000))
+    if st.get("kerb", 0) > 0:  # the bottom 30 cm of any wall: scuffed paler, a tyre-black line at the very bottom
+        low = ramp("kerb band", height, 0.0, 0.32, 1.0, 0.0, at=(bx - 1000, by - 1150))
+        masks["kerb"] = mul("kerb mask", wall, low, noise("kerb", 2.5, 0.3, 0.7, (bx - 1000, by - 1350)),
+                            at=(bx - 450, by - 1150))
+    if st.get("edges", 0) > 0:
+        # convex edges lighter: geometry pointiness and the bevel normal's difference (Cycles); concave corners
+        # darker: ambient occlusion (EEVEE and Cycles), the curvature that EEVEE can see
+        bev = _n(nt, "ShaderNodeBevel", f"{T} bevel", (bx - 1400, by - 1600))
+        bev.inputs["Radius"].default_value = 0.06
+        dot = _n(nt, "ShaderNodeVectorMath", f"{T} bevel dot", (bx - 1200, by - 1600), 'DOT_PRODUCT')
+        nt.links.new(bev.outputs["Normal"], dot.inputs[0])
+        nt.links.new(geo.outputs["Normal"], dot.inputs[1])
+        bend = _math(nt, f"{T} bevel bend", 'SUBTRACT', 1.0, dot.outputs["Value"], (bx - 1100, by - 1600))
+        bdiff = ramp("bevel edge", bend, 0.005, 0.1, at=(bx - 1000, by - 1600))
+        # pointiness only where the mesh is dense enough to mean anything (Cycles; on a low-poly box it is
+        # interpolated across whole faces, so it is gated by the bevel's own edge band)
+        pt = ramp("pointiness edge", geo.outputs["Pointiness"], 0.52, 0.6, at=(bx - 1000, by - 1800))
+        convex = _math(nt, f"{T} convex", 'MAXIMUM', bdiff, mul("pointiness gated", pt, bdiff, at=(bx - 900, by - 1800)),
+                       (bx - 800, by - 1700))
+        brk = noise("edge break", 4.0, 0.35, 0.65, (bx - 1000, by - 2000))
+        masks["edges"] = mul("edge mask", convex, brk, at=(bx - 600, by - 1700))
+        ao = _n(nt, "ShaderNodeAmbientOcclusion", f"{T} cavity", (bx - 1000, by - 2250))
+        ao.inputs["Distance"].default_value = 2.0
+        ao.samples = 8
+        masks["cavity"] = _math(nt, f"{T} cavity mask", 'SUBTRACT', 1.0, ao.outputs["AO"], (bx - 800, by - 2250))
+
+    def mix(tag, fac, a, bcol=None, blend='MULTIPLY', b_sock=None, at=(0, 0)):
+        m = _n(nt, "ShaderNodeMix", f"{T} {tag}", at)
+        m.data_type, m.blend_type = 'RGBA', blend
+        m.clamp_factor = True
+        nt.links.new(fac, _sock(m.inputs, "Factor_Float"))
+        if isinstance(a, tuple):
+            _sock(m.inputs, "A_Color").default_value = a
+        else:
+            nt.links.new(a, _sock(m.inputs, "A_Color"))
+        if b_sock is not None:
+            nt.links.new(b_sock, _sock(m.inputs, "B_Color"))
+        else:
+            _sock(m.inputs, "B_Color").default_value = bcol
+        return _sock(m.outputs, "Result_Color")
+    sock, src, dv = srcs["color"]
+    col = src if src is not None else tuple(dv)
+    x = bx + 100
+    if "dirt" in masks:
+        col = mix("dirt", _math(nt, f"{T} dirt amount", 'MULTIPLY', masks["dirt"], 0.8 * st["dirt"], (x - 150, by + 300)),
+                  col, GRIME, at=(x, by + 300))
+        x += 200
+    if "streaks" in masks:
+        col = mix("streaks", _math(nt, f"{T} streak amount", 'MULTIPLY', masks["streaks"], 0.8 * st["streaks"],
+                                   (x - 150, by + 600)), col, (0.42, 0.40, 0.37, 1.0), at=(x, by + 600))
+        x += 200
+    if "kerb" in masks:
+        col = mix("kerb scuff", _math(nt, f"{T} kerb amount", 'MULTIPLY', masks["kerb"], 0.45 * st["kerb"],
+                                      (x - 150, by - 200)), col, (1.0, 1.0, 1.0, 1.0), blend='SCREEN', at=(x, by - 200))
+        x += 200
+    if "edges" in masks:
+        col = mix("edge wear", _math(nt, f"{T} edge amount", 'MULTIPLY', masks["edges"], 0.5 * st["edges"],
+                                     (x - 150, by - 400)), col, (0.75, 0.72, 0.68, 1.0), blend='SCREEN', at=(x, by - 400))
+        x += 200
+        col = mix("cavity", _math(nt, f"{T} cavity amount", 'MULTIPLY', masks["cavity"], 1.5 * st["edges"],
+                                  (x - 150, by - 600)), col, GRIME, at=(x, by - 600))
+        x += 200
+    if "wet" in masks:
+        col = mix("damp", _math(nt, f"{T} damp amount", 'MULTIPLY', masks["damp"], 0.3, (x - 150, by - 700)),
+                  col, (0.7, 0.7, 0.72, 1.0), at=(x, by - 700))
+        x += 200
+        col = mix("wet", _math(nt, f"{T} wet amount", 'MULTIPLY', masks["wet"], 0.75 * st["wet"], (x - 150, by - 800)),
+                  col, (0.45, 0.45, 0.48, 1.0), at=(x, by - 800))
+        x += 200
+    out_c = _n(nt, "NodeReroute", f"{T} out color", (x + 100, by))
+    if isinstance(col, tuple):
+        return False
+    nt.links.new(col, out_c.inputs[0])
+    nt.links.new(out_c.outputs[0], sock)
+    # roughness: grime rougher, puddles near mirror
+    rsock, rsrc, rdv = srcs["roughness"]
+    r = rsrc if rsrc is not None else float(rdv)
+    if "dirt" in masks:
+        r = _math(nt, f"{T} dirt roughness", 'MULTIPLY_ADD', masks["dirt"], 0.12 * st["dirt"], (x - 300, by - 1100), r)
+    if "wet" in masks:
+        damp = _math(nt, f"{T} damp roughness factor", 'MULTIPLY_ADD', masks["damp"], -0.45, (x - 450, by - 1250), 1.0)
+        r = _math(nt, f"{T} damp roughness", 'MULTIPLY', r, damp, (x - 300, by - 1250))
+        wm = _n(nt, "ShaderNodeMix", f"{T} wet roughness", (x - 100, by - 1100))
+        wm.data_type, wm.clamp_factor = 'FLOAT', True
+        nt.links.new(_math(nt, f"{T} wet gloss", 'MULTIPLY', masks["wet"], st["wet"], (x - 300, by - 1300)),
+                     _sock(wm.inputs, "Factor_Float"))
+        nt.links.new(r, _sock(wm.inputs, "A_Float"))
+        _sock(wm.inputs, "B_Float").default_value = 0.06
+        r = _sock(wm.outputs, "Result_Float")
+    if not isinstance(r, float):
+        out_r = _n(nt, "NodeReroute", f"{T} out roughness", (x + 100, by - 1100))
+        nt.links.new(r, out_r.inputs[0])
+        nt.links.new(out_r.outputs[0], rsock)
+    else:
+        rec.pop("roughness")
+    mat["ia_weather_src"] = json.dumps(rec)
+    mat["ia_weather"] = json.dumps(st)
+    return True
+
+
+def weathering(target, args=None):
+    """A reversible weathering layer on materials (an ImagineArt texture stays the base; nothing is baked):
+    dirt gathering at the base of walls and in patches on the ground, convex edges worn paler (Cycles: pointiness and
+    bevel; EEVEE and Cycles: concave corners darkened by ambient occlusion), puddles darkening and glossing what faces
+    up, streaks running down walls under the window sills (storey from the facade's ia_storey_m), kerb scuffs and a
+    tyre line along the bottom of walls. target: material/object names or datablocks. args: {dirt?, edges?, wet?,
+    streaks?, kerb?: 0..1 (defaults 0.5 0.5 0.3 0.5 0.5), strength?: 0..1 multiplies all, ground?: world z of the
+    street (0; dirt, streaks and kerb are measured from it), remove?: true}.
+    Nodes are named "IA Weather ..."; re-running replaces the layer (idempotent); remove restores the original links."""
+    a = dict(args or {})
+    mats = _weather_targets(target)
+    k = max(0.0, min(1.0, float(a.get("strength", 1.0))))
+    st = {e: round(max(0.0, min(1.0, float(a.get(e, WEATHER_DEFAULTS[e])))) * k, 4) for e in WEATHER_EFFECTS}
+    done, removed, skipped = [], [], []
+    for m in mats:
+        if m.node_tree is None or _bsdf(m.node_tree) is None:
+            skipped.append(m.name)
+            continue
+        if _weather_remove(m):
+            removed.append(m.name)
+        if a.get("remove") or not any(st.values()):
+            continue
+        if _weather_build(m, st, float(a.get("ground", 0.0))):
+            done.append(m.name)
+        else:
+            skipped.append(m.name)
+    res = {"weathered": done, "effects": st if not a.get("remove") else {}, "materials": len(mats)}
+    if a.get("remove"):
+        res = {"removed": removed, "materials": len(mats)}
+    if skipped:
+        res["skipped"] = skipped
+    return res

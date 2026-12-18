@@ -139,6 +139,7 @@ def build_args(feature, prompt="", images=(), params=None, mesh=None, to_url=Non
     if inp.get("prompt_or_image") and not prompt and not images:
         raise ValueError(f"{feature['label']} needs a prompt, an input image, or both")
     params = dict(params or {})
+    preset = params.pop("preset", None)
     videos = params.pop("_video_files", None)
     if videos:
         if not inp.get("videos"):
@@ -156,13 +157,65 @@ def build_args(feature, prompt="", images=(), params=None, mesh=None, to_url=Non
             v = str(v)
         args[k] = v
     # per-model defaults (e.g. Meshy simplified to a scene-friendly mesh); the caller's own values win
-    md = (feature.get("model_defaults") or {}).get(args.get("model"))
-    for k, v in (md or {}).items():
+    model = args.get("model")
+    md = dict((feature.get("model_defaults") or {}).get(model) or {})
+    if preset not in (None, ""):  # a quality preset replaces the default settings for this model
+        presets = feature.get("presets") or {}
+        if preset not in presets:
+            raise ValueError(f"{feature['label']} has no preset {preset!r}" + (
+                f": one of {', '.join(presets)}" + _did_you_mean(preset, presets) if presets else " (it takes none)"))
+        md["settings"] = dict((presets[preset].get("settings") or {}).get(model) or {})
+    if "settings" in args or "settings" in md:
+        mine = args.get("settings")
+        if mine is not None and not isinstance(mine, dict):
+            raise ValueError(f"params.settings must be an object of setting: value, not {type(mine).__name__}")
+        _check_settings(feature, model, mine or {})
+        merged = {k: v for k, v in {**md.get("settings", {}), **(mine or {})}.items() if v is not None}
+        md.pop("settings", None)
+        args.pop("settings", None)
+        if merged:
+            args["settings"] = merged
+    for k, v in md.items():
         if isinstance(v, dict):
             args[k] = {**v, **(args.get(k) or {})}
         else:
             args.setdefault(k, v)
     return args
+
+
+def _did_you_mean(word, names):
+    import difflib
+    near = difflib.get_close_matches(str(word), [str(n) for n in names], n=1, cutoff=0.5)
+    return f" (did you mean {near[0]!r}?)" if near else ""
+
+
+def _check_settings(feature, model, settings):
+    """Refuse a setting the chosen model doesn't have, or a value it can't take. A model missing from the feature's
+    settings_schema (new on the server) passes through unchecked. A None value means 'drop it' and is allowed."""
+    schema = (feature.get("settings_schema") or {}).get(model)
+    if schema is None:
+        return
+    spec = {s["name"]: s for s in schema}
+    for k, v in settings.items():
+        if k not in spec:
+            raise ValueError(f"{model} has no setting {k!r}{_did_you_mean(k, spec)}. Its settings: {', '.join(spec)}")
+        if v is None:
+            continue
+        s, t = spec[k], spec[k]["type"]
+        if t == "enum":
+            if v not in s["choices"]:
+                raise ValueError(f"{model} {k} can't be {v!r}{_did_you_mean(v, s['choices'])}: "
+                                 f"one of {', '.join(s['choices'])}")
+            continue
+        ok = (isinstance(v, bool) if t == "bool" else
+              isinstance(v, int) and not isinstance(v, bool) if t == "int" else
+              isinstance(v, (int, float)) and not isinstance(v, bool))
+        if not ok:
+            want = {"bool": "true or false", "int": "a whole number", "float": "a number"}[t]
+            raise ValueError(f"{model} {k} takes {want}, not {v!r}")
+        if s.get("min") is not None and v < s["min"] or s.get("max") is not None and v > s["max"]:
+            rng = f"{s.get('min', '')} to {s.get('max', '')}" if s.get("max") is not None else f"at least {s['min']}"
+            raise ValueError(f"{model} {k} is {v}: it takes {rng}")
 
 
 def start(feature_id, prompt="", image_files=(), source=None, params=None, origin="user", on_done=None, place=None,

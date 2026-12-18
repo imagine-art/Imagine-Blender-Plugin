@@ -97,11 +97,156 @@ def _features_cb(self, context):
     try:
         for i, f in enumerate(catalog.in_group(self.group)):
             tip = f.get("description", "") + (f"\nLicence: {f['license']}" if f.get("license") else "")
-            label = _short_label(f["label"])
+            label = _short_label(f["label"]) + (" (beta)" if f.get("beta") else "")
             _feature_items.append((f["id"], label, tip, 'SOLO_ON' if f.get("premium") else 'NONE', i))
     except Exception as e:
         _feature_items.append(("", f"catalog error: {e}", ""))
     return _feature_items or [("", "(none yet)", "")]
+
+
+# ---------------- 3D model settings (catalog settings_schema) ----------------
+M3D_PRESETS = [("draft", "Draft", "Fast and light: 2k texture, no PBR, about 20,000 faces"),
+               ("standard", "Standard", "The everyday default: about 50,000 faces"),
+               ("hero", "Hero", "Close-up quality: PBR, 4k textures, high-detail geometry, about 150,000 faces "
+                                "(may cost more credits)"),
+               ("game", "Game", "Game-ready: PBR, quad topology, about 30,000 faces, 2k textures"),
+               ("print", "Print", "3D printing: high detail, about 200,000 faces, untextured where the model allows")]
+
+
+def _m3d_specs():
+    """Every 3D setting across the catalog's models, by name: (merged spec, {model: spec})."""
+    out = {}
+    try:
+        feats = catalog.features()
+    except Exception:
+        feats = []
+    for f in feats:
+        for model, lst in (f.get("settings_schema") or {}).items():
+            for sp in lst:
+                merged, per = out.setdefault(sp["name"], (dict(sp), {}))
+                per[model] = sp
+                if sp["type"] == "enum":
+                    merged["choices"] = list(dict.fromkeys(merged["choices"] + sp["choices"]))
+    return out
+
+
+def _m3d_annotations():
+    """One property per known setting (the value) plus use_<name> (True once the user sets it: only those are sent)."""
+    ann = {}
+    for name, (sp, _per) in _m3d_specs().items():
+        nice = name.replace("_", " ").capitalize()
+        t, h = sp["type"], sp.get("help", "")
+        if t == "bool":
+            ann[name] = bpy.props.BoolProperty(name=nice, default=bool(sp.get("default")), description=h)
+        elif t == "enum":
+            ann[name] = bpy.props.EnumProperty(name=nice, description=h, default=sp.get("default") or sp["choices"][0],
+                                               items=[(c, c, "") for c in sp["choices"]])
+        elif t == "int":
+            kw = {k: sp[k] for k in ("min", "max") if sp.get(k) is not None}
+            ann[name] = bpy.props.IntProperty(name=nice, description=h, default=int(sp.get("default") or kw.get("min", 0)), **kw)
+        else:
+            kw = {k: sp[k] for k in ("min", "max") if sp.get(k) is not None}
+            ann[name] = bpy.props.FloatProperty(name=nice, description=h, default=float(sp.get("default") or 0.0), **kw)
+        ann["use_" + name] = bpy.props.BoolProperty(name="Set " + nice, default=False,
+                                                    description="Send this setting (off: the preset or the server default)")
+    return ann
+
+
+IAB_M3DSettings = type("IAB_M3DSettings", (bpy.types.PropertyGroup,), {"__annotations__": _m3d_annotations()})
+
+
+def _m3d_model(s, f):
+    return _model_for(f, s.ia_model) or (f.get("defaults") or {}).get("model") or ""
+
+
+def _m3d_schema(f, model):
+    return (f.get("settings_schema") or {}).get(model) or []
+
+
+def _m3d_user_settings(s, f):
+    """The settings the user set in Advanced, for the chosen model only."""
+    out = {}
+    for sp in _m3d_schema(f, _m3d_model(s, f)):
+        n = sp["name"]
+        if getattr(s.m3d, "use_" + n, False):
+            out[n] = getattr(s.m3d, n)
+    return out
+
+
+class IAB_OT_m3d_setting(bpy.types.Operator):
+    """Set this model setting yourself (starts at the preset's value or the server default), or go back to it"""
+    bl_idname = "iab.m3d_setting"
+    bl_label = "Model setting"
+    bl_options = {'INTERNAL'}
+    name: bpy.props.StringProperty()
+    action: bpy.props.EnumProperty(items=[("edit", "Edit", ""), ("reset", "Reset", ""), ("reset_all", "Reset all", "")])
+
+    def execute(self, context):
+        s = context.scene.iab
+        m = s.m3d
+        if self.action == "reset_all":
+            for n in _m3d_specs():
+                setattr(m, "use_" + n, False)
+            return {'FINISHED'}
+        if self.action == "reset":
+            setattr(m, "use_" + self.name, False)
+            return {'FINISHED'}
+        f = _current_feature(s) or {}
+        model = _m3d_model(s, f)
+        start = _m3d_preset_value(f, s.m3d_preset, model, self.name)
+        if start is None:
+            start = next((sp.get("default") for sp in _m3d_schema(f, model) if sp["name"] == self.name), None)
+        if start is not None:
+            try:
+                setattr(m, self.name, start)
+            except (TypeError, ValueError):
+                pass
+        setattr(m, "use_" + self.name, True)
+        return {'FINISHED'}
+
+
+def _m3d_preset_value(f, preset, model, name):
+    return (((f.get("presets") or {}).get(preset) or {}).get("settings") or {}).get(model, {}).get(name)
+
+
+def _draw_m3d_preset(col, s, f):
+    """3D: the quality preset, with the cost note when the choice may cost more."""
+    col.prop(s, "m3d_preset", text="Quality")
+    pre = (f.get("presets") or {}).get(s.m3d_preset) or {}
+    used = _m3d_user_settings(s, f)
+    if pre.get("cost_note") or any(str(v) in ("4k", "8k", "2048master") for v in used.values()) or \
+            used.get("enable_pbr") or (used.get("target_polycount") or 0) > 100000:
+        col.label(text="Hero, 4k/8k and PBR may cost more credits", icon='INFO')
+
+
+def _draw_m3d_settings(body, s, f):
+    """3D, in Advanced: the chosen model's own settings (only the ones set here are sent)."""
+    model = _m3d_model(s, f)
+    used = _m3d_user_settings(s, f)
+    schema = _m3d_schema(f, model)
+    if not schema:
+        body.label(text=f"{model or 'This model'}: settings pass through as Extra JSON", icon='INFO')
+        return
+    body.label(text=f"{model} settings (unset: preset, else server default)")
+    for sp in schema:
+        n = sp["name"]
+        row = body.row(align=True)
+        if getattr(s.m3d, "use_" + n):
+            sub = row.row(align=True)
+            sub.alert = sp["type"] == "enum" and getattr(s.m3d, n) not in sp["choices"]  # a choice another model has
+            sub.prop(s.m3d, n)
+            op = row.operator("iab.m3d_setting", text="", icon='X')
+            op.name, op.action = n, "reset"
+        else:
+            pv = _m3d_preset_value(f, s.m3d_preset, model, n)
+            dv = sp.get("default")
+            shown = (f"{pv} (preset)" if pv is not None else
+                     f"{'auto' if dv is None else dv} (server default)")
+            op = row.operator("iab.m3d_setting", text=f"{n.replace('_', ' ').capitalize()}: {shown}", emboss=True)
+            op.name, op.action = n, "edit"
+    if used:
+        op = body.operator("iab.m3d_setting", text="Reset all to the preset", icon='LOOP_BACK')
+        op.name, op.action = "", "reset_all"
 
 
 class IAB_State(bpy.types.PropertyGroup):
@@ -140,6 +285,9 @@ class IAB_State(bpy.types.PropertyGroup):
     studio_motion: bpy.props.StringProperty(name="Motion", default="", description="How the picked image should move")
     distance_m: bpy.props.FloatProperty(name="Distance", default=40.0, min=0.1, soft_max=1000, unit='LENGTH',
                                         description="How far behind the camera's view the backdrop stands")
+    m3d_preset: bpy.props.EnumProperty(name="Quality", items=M3D_PRESETS, default="standard",
+                                       description="3D quality preset (Advanced settings you set win over it)")
+    m3d: bpy.props.PointerProperty(type=IAB_M3DSettings)
 
 
 def _group_changed(s):
@@ -255,6 +403,12 @@ def _launch(s, f):
         params.update(json.loads(s.extra))
     if _model_for(f, s.ia_model):
         params["model"] = s.ia_model
+    if f.get("presets"):  # 3D: the quality preset, then the Advanced settings the user set (they win)
+        if s.m3d_preset in f["presets"]:
+            params["preset"] = s.m3d_preset
+        mine = _m3d_user_settings(s, f)
+        if mine:
+            params["settings"] = {**(params.get("settings") or {}), **mine}
     files = [bpy.path.abspath(s.image_file)] if s.source == "file" and s.image_file else []
     src = s.source if s.source in ("viewport", "camera") else None
     mode = f.get("import")
@@ -779,6 +933,8 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
         for k in ("aspect", "duration"):
             if k in knobs:
                 col.prop(s, k + "_e" if f.get(k + "_values") else k)
+        if f.get("presets"):
+            _draw_m3d_preset(col, s, f)
         adv = [k for k in ("negative", "seed") if k in knobs]
         if hasattr(col, "panel"):
             head, body = col.panel("iab_advanced", default_closed=True)
@@ -786,6 +942,8 @@ class IAB_PT_generate(_Base, bpy.types.Panel):
         else:
             body = col
         if body:
+            if f.get("presets"):
+                _draw_m3d_settings(body, s, f)
             for k in adv:
                 body.prop(s, k)
             body.prop(s, "extra")
@@ -851,7 +1009,7 @@ class IAB_PT_activity(_Base, bpy.types.Panel):
             col.label(text=f"{a['t']}  {a['cmd']}  {a['note']}"[:40], icon='CHECKMARK' if a["ok"] else 'ERROR')
 
 
-CLASSES = (IAB_OT_copy_snippet, IAB_Prefs, IAB_State, IAB_OT_connect, IAB_OT_disconnect,
+CLASSES = (IAB_OT_copy_snippet, IAB_Prefs, IAB_M3DSettings, IAB_State, IAB_OT_m3d_setting, IAB_OT_connect, IAB_OT_disconnect,
            IAB_OT_generate, IAB_OT_cancel_job, IAB_OT_dismiss_job, IAB_OT_open_prefs,
            IAB_OT_pick_model, IAB_OT_set_org, IAB_OT_sign_in, IAB_OT_account_refresh, IAB_MT_orgs, IAB_MT_setup_more, IAB_OT_run_setup, IAB_OT_open_setup_log,
            IAB_PT_setup_pop, IAB_PT_main, IAB_PT_account, IAB_PT_generate, IAB_PT_safety, IAB_PT_settings, IAB_PT_activity)

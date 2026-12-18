@@ -456,7 +456,7 @@
    "tool": "generate_3d",
    "endpoint": "imagineart/generate_3d",
    "label": "3D model (ImagineArt)",
-   "description": "A textured GLB from a description, one picture, or both, placed in the scene. Meshy models are simplified to about 50,000 triangles unless params.settings says otherwise (unsimplified Meshy 7.5 meshes run to millions). Default model Meshy 7.5. params.model picks another: meshy-7.5, meshy-7.1 (prompt and/or one image) or hi3d-3.0 (one image only). params.settings passes model settings, e.g. {\"topology\": \"quad\", \"target_polycount\": 50000, \"enable_pbr\": true}.",
+   "description": "A textured GLB from a description, one picture, or both, placed in the scene. Default model Meshy 7.5; params.model picks meshy-7.5, meshy-7.1 (prompt and/or one image) or hi3d-3.0 (one image only). params.preset picks a quality preset: draft (fast, ~20k faces, 2k, no PBR), standard (the default, ~50k faces), hero (PBR, 4k textures, high-detail geometry, ~150k faces; may cost more credits), game (PBR, quads, ~30k faces) or print (high detail, ~200k faces, untextured on Hi3D). params.settings sets the model's own settings and wins over the preset, e.g. {\"topology\": \"quad\", \"target_polycount\": 80000, \"texture_resolution\": \"4k\"}; a setting the model doesn't have is refused with the valid names. Unsimplified Meshy 7.5 meshes (should_remesh false) run to millions of faces.",
    "inputs": {
     "prompt": "prompt",
     "images": "image_url",
@@ -489,7 +489,318 @@
     "meshy-7.5",
     "meshy-7.1",
     "hi3d-3.0"
-   ]
+   ],
+   "settings_schema": {
+    "meshy-7.5": [
+     {
+      "name": "enable_pbr",
+      "type": "bool",
+      "default": false,
+      "help": "Physically based materials (metal, roughness, normal maps), not colour only"
+     },
+     {
+      "name": "enable_prompt_expansion",
+      "type": "bool",
+      "default": false,
+      "help": "Let Meshy expand a short prompt into a detailed one"
+     },
+     {
+      "name": "geometry_resolution",
+      "type": "enum",
+      "choices": [
+       "standard",
+       "2k",
+       "4k"
+      ],
+      "default": "standard",
+      "help": "Detail of the generated shape"
+     },
+     {
+      "name": "image_enhancement",
+      "type": "bool",
+      "default": true,
+      "help": "Clean up the input picture before modelling"
+     },
+     {
+      "name": "should_remesh",
+      "type": "bool",
+      "default": false,
+      "help": "Rebuild the mesh to target_polycount (off: the raw mesh, often millions of faces)"
+     },
+     {
+      "name": "symmetry_mode",
+      "type": "enum",
+      "choices": [
+       "auto",
+       "on",
+       "off"
+      ],
+      "default": "auto",
+      "help": "Mirror symmetry of the shape: auto detects it"
+     },
+     {
+      "name": "target_polycount",
+      "type": "int",
+      "default": 30000,
+      "min": 100,
+      "max": 300000,
+      "help": "Faces kept when the mesh is remeshed (should_remesh)"
+     },
+     {
+      "name": "texture_resolution",
+      "type": "enum",
+      "choices": [
+       "2k",
+       "4k",
+       "8k"
+      ],
+      "default": "2k",
+      "help": "Size of the texture maps (4k and 8k may cost more credits)"
+     },
+     {
+      "name": "topology",
+      "type": "enum",
+      "choices": [
+       "triangle",
+       "quad"
+      ],
+      "default": "triangle",
+      "help": "Mesh faces: triangles, or quads (cleaner for editing and games)"
+     }
+    ],
+    "meshy-7.1": [
+     {
+      "name": "enable_pbr",
+      "type": "bool",
+      "default": false,
+      "help": "Physically based materials (metal, roughness, normal maps), not colour only"
+     },
+     {
+      "name": "enable_prompt_expansion",
+      "type": "bool",
+      "default": false,
+      "help": "Let Meshy expand a short prompt into a detailed one"
+     },
+     {
+      "name": "geometry_resolution",
+      "type": "enum",
+      "choices": [
+       "standard",
+       "2k"
+      ],
+      "default": "standard",
+      "help": "Detail of the generated shape"
+     },
+     {
+      "name": "seed",
+      "type": "int",
+      "default": null,
+      "min": 0,
+      "max": 2147483647,
+      "help": "Same seed and inputs give the same model (empty: random)"
+     },
+     {
+      "name": "should_remesh",
+      "type": "bool",
+      "default": true,
+      "help": "Rebuild the mesh to target_polycount"
+     },
+     {
+      "name": "symmetry_mode",
+      "type": "enum",
+      "choices": [
+       "auto",
+       "on",
+       "off"
+      ],
+      "default": "auto",
+      "help": "Mirror symmetry of the shape: auto detects it"
+     },
+     {
+      "name": "target_polycount",
+      "type": "int",
+      "default": 30000,
+      "min": 100,
+      "max": 300000,
+      "help": "Faces kept when the mesh is remeshed (should_remesh)"
+     },
+     {
+      "name": "topology",
+      "type": "enum",
+      "choices": [
+       "triangle",
+       "quad"
+      ],
+      "default": "triangle",
+      "help": "Mesh faces: triangles, or quads (cleaner for editing and games)"
+     }
+    ],
+    "hi3d-3.0": [
+     {
+      "name": "enable_pbr",
+      "type": "bool",
+      "default": true,
+      "help": "Physically based materials (metal, roughness, normal maps), not colour only"
+     },
+     {
+      "name": "enable_texture",
+      "type": "bool",
+      "default": true,
+      "help": "Texture the model; off gives a plain untextured mesh (good for printing)"
+     },
+     {
+      "name": "face_count",
+      "type": "int",
+      "default": null,
+      "min": 100,
+      "help": "Target number of faces of the mesh (empty: Hi3D picks)"
+     },
+     {
+      "name": "remove_background",
+      "type": "bool",
+      "default": true,
+      "help": "Cut the subject out of the picture's background first"
+     },
+     {
+      "name": "resolution",
+      "type": "enum",
+      "choices": [
+       "2048flash",
+       "2048quality",
+       "2048master"
+      ],
+      "default": "2048quality",
+      "help": "Hi3D quality tier: flash is fastest, master the most detailed"
+     },
+     {
+      "name": "shading",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0,
+      "help": "How much shading is kept in the texture (0 flat, 1 full)"
+     }
+    ]
+   },
+   "presets": {
+    "draft": {
+     "label": "Draft",
+     "description": "Fast and light: 2k texture, no PBR, about 20,000 faces. For blocking and tests.",
+     "settings": {
+      "meshy-7.5": {
+       "enable_pbr": false,
+       "texture_resolution": "2k",
+       "geometry_resolution": "standard",
+       "should_remesh": true,
+       "target_polycount": 20000
+      },
+      "meshy-7.1": {
+       "enable_pbr": false,
+       "geometry_resolution": "standard",
+       "should_remesh": true,
+       "target_polycount": 20000
+      },
+      "hi3d-3.0": {
+       "enable_pbr": false,
+       "resolution": "2048flash",
+       "face_count": 20000
+      }
+     }
+    },
+    "standard": {
+     "label": "Standard",
+     "description": "The everyday default: about 50,000 faces, the model's own texture and materials.",
+     "settings": {
+      "meshy-7.5": {
+       "should_remesh": true,
+       "target_polycount": 50000
+      },
+      "meshy-7.1": {
+       "target_polycount": 50000
+      },
+      "hi3d-3.0": {}
+     }
+    },
+    "hero": {
+     "label": "Hero",
+     "description": "Close-up quality: PBR materials, 4k textures, high-detail geometry, about 150,000 faces. May cost more credits.",
+     "cost_note": "Hero may cost more credits than Standard",
+     "settings": {
+      "meshy-7.5": {
+       "enable_pbr": true,
+       "texture_resolution": "4k",
+       "geometry_resolution": "4k",
+       "image_enhancement": true,
+       "should_remesh": true,
+       "target_polycount": 150000
+      },
+      "meshy-7.1": {
+       "enable_pbr": true,
+       "geometry_resolution": "2k",
+       "should_remesh": true,
+       "target_polycount": 150000
+      },
+      "hi3d-3.0": {
+       "enable_pbr": true,
+       "enable_texture": true,
+       "resolution": "2048master",
+       "face_count": 150000
+      }
+     }
+    },
+    "game": {
+     "label": "Game",
+     "description": "Game-ready: PBR materials, quad topology, about 30,000 faces, 2k textures.",
+     "settings": {
+      "meshy-7.5": {
+       "enable_pbr": true,
+       "topology": "quad",
+       "should_remesh": true,
+       "target_polycount": 30000,
+       "texture_resolution": "2k"
+      },
+      "meshy-7.1": {
+       "enable_pbr": true,
+       "topology": "quad",
+       "should_remesh": true,
+       "target_polycount": 30000
+      },
+      "hi3d-3.0": {
+       "enable_pbr": true,
+       "resolution": "2048quality",
+       "face_count": 30000
+      }
+     }
+    },
+    "print": {
+     "label": "Print",
+     "description": "For 3D printing: high-detail geometry, about 200,000 faces, no texture where the model allows (Hi3D), plain otherwise.",
+     "settings": {
+      "meshy-7.5": {
+       "enable_pbr": false,
+       "geometry_resolution": "4k",
+       "symmetry_mode": "auto",
+       "should_remesh": true,
+       "target_polycount": 200000,
+       "texture_resolution": "2k"
+      },
+      "meshy-7.1": {
+       "enable_pbr": false,
+       "geometry_resolution": "2k",
+       "symmetry_mode": "auto",
+       "should_remesh": true,
+       "target_polycount": 200000
+      },
+      "hi3d-3.0": {
+       "enable_pbr": false,
+       "enable_texture": false,
+       "resolution": "2048master",
+       "face_count": 200000
+      }
+     }
+    }
+   },
+   "default_preset": "standard"
   },
   {
    "id": "ia.model3d_views",
@@ -498,12 +809,12 @@
    "tool": "generate_3d",
    "endpoint": "imagineart/generate_3d",
    "label": "3D from views (ImagineArt)",
-   "description": "One GLB from 2 to 4 pictures of the same object, in the order front, back, left, right (Hi3D 3.0 multi-view).",
+   "description": "Beta: one GLB from 1 to 4 pictures of the same object, given in the order front, back, left, right (Hi3D 3.0 multi-view). params.preset and params.settings work as for ia.model3d (Hi3D settings; resolution 2048quality or 2048master).",
    "inputs": {
     "images": "image_url",
     "image_required": true,
     "max_images": 4,
-    "min_images": 2
+    "min_images": 1
    },
    "defaults": {
     "model": "hi3d-3.0-multi-view"
@@ -514,8 +825,112 @@
    "import": "model",
    "price": "ImagineArt credits",
    "timeout": 1800,
-   "hidden": true,
-   "note": "Hidden 2026-12-17: dev's generate_3d refuses hi3d-3.0-multi-view with 'views is a required parameter' (1 or 3 image_url views; settings has no views). Unhide when ImagineArt fixes it."
+   "note": "Beta 2026-12-18: production's generate_3d lists hi3d-3.0-multi-view with 1 to 4 image_url views (front, back, left, right). Dev refused it on 2026-12-17 ('views is a required parameter'). Verify one paid run on production before advertising it; drop beta then.",
+   "beta": true,
+   "settings_schema": {
+    "hi3d-3.0-multi-view": [
+     {
+      "name": "enable_pbr",
+      "type": "bool",
+      "default": true,
+      "help": "Physically based materials (metal, roughness, normal maps), not colour only"
+     },
+     {
+      "name": "enable_texture",
+      "type": "bool",
+      "default": true,
+      "help": "Texture the model; off gives a plain untextured mesh (good for printing)"
+     },
+     {
+      "name": "face_count",
+      "type": "int",
+      "default": null,
+      "min": 100,
+      "help": "Target number of faces of the mesh (empty: Hi3D picks)"
+     },
+     {
+      "name": "remove_background",
+      "type": "bool",
+      "default": true,
+      "help": "Cut the subject out of the picture's background first"
+     },
+     {
+      "name": "resolution",
+      "type": "enum",
+      "choices": [
+       "2048quality",
+       "2048master"
+      ],
+      "default": "2048quality",
+      "help": "Hi3D quality tier: flash is fastest, master the most detailed"
+     },
+     {
+      "name": "shading",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0,
+      "help": "How much shading is kept in the texture (0 flat, 1 full)"
+     }
+    ]
+   },
+   "presets": {
+    "draft": {
+     "label": "Draft",
+     "description": "Fast and light: 2k texture, no PBR, about 20,000 faces. For blocking and tests.",
+     "settings": {
+      "hi3d-3.0-multi-view": {
+       "enable_pbr": false,
+       "resolution": "2048quality",
+       "face_count": 20000
+      }
+     }
+    },
+    "standard": {
+     "label": "Standard",
+     "description": "The everyday default: about 50,000 faces, the model's own texture and materials.",
+     "settings": {
+      "hi3d-3.0-multi-view": {}
+     }
+    },
+    "hero": {
+     "label": "Hero",
+     "description": "Close-up quality: PBR materials, 4k textures, high-detail geometry, about 150,000 faces. May cost more credits.",
+     "cost_note": "Hero may cost more credits than Standard",
+     "settings": {
+      "hi3d-3.0-multi-view": {
+       "enable_pbr": true,
+       "enable_texture": true,
+       "resolution": "2048master",
+       "face_count": 150000
+      }
+     }
+    },
+    "game": {
+     "label": "Game",
+     "description": "Game-ready: PBR materials, quad topology, about 30,000 faces, 2k textures.",
+     "settings": {
+      "hi3d-3.0-multi-view": {
+       "enable_pbr": true,
+       "resolution": "2048quality",
+       "face_count": 30000
+      }
+     }
+    },
+    "print": {
+     "label": "Print",
+     "description": "For 3D printing: high-detail geometry, about 200,000 faces, no texture where the model allows (Hi3D), plain otherwise.",
+     "settings": {
+      "hi3d-3.0-multi-view": {
+       "enable_pbr": false,
+       "enable_texture": false,
+       "resolution": "2048master",
+       "face_count": 200000
+      }
+     }
+    }
+   },
+   "default_preset": "standard"
   }
  ]
 }

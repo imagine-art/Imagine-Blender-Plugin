@@ -52,6 +52,28 @@ MATS = {
     "path": ((0.30, 0.25, 0.18), 0.95, 0.0),
     "cyc": ((0.72, 0.72, 0.72), 0.7, 0.0),
     "plinth": ((0.86, 0.85, 0.83), 0.55, 0.0),
+    "facade": ((0.52, 0.52, 0.53), 0.82, 0.0),
+    "roof": ((0.16, 0.16, 0.165), 0.9, 0.0),
+}
+
+# Textures (env_build textures): metres one repeat covers, by surface, and what to generate when one is missing.
+TILE = {"road": 4.0, "ground": 4.0, "pavement": 2.0, "plaza": 2.5, "roof": 4.0, "walls": 2.5, "floor": 2.0,
+        "ceiling": 2.5, "terrain": 6.0, "path": 2.0}
+STOREY_M = 3.4  # one storey of a generated facade
+KIT_SCALE_MAX = 8.0  # a kit model blown up more than this has lost its texel density: use facade blocks instead
+HERO_LOTS = 2  # lots that keep the kit model when the rest are facade blocks (plus the landmark)
+NEED = {
+    "road": "ia.texture: wet dark asphalt road surface, seamless, top-down, tile 4 m",
+    "ground": "ia.texture: asphalt or ground surface, seamless, top-down, tile 4 m",
+    "pavement": "ia.texture: concrete paving slabs pavement, seamless, top-down, tile 2 m",
+    "plaza": "ia.texture: stone plaza paving, seamless, top-down, tile 2.5 m",
+    "facade": "ia.texture (facade): 2-3 seamless front-on building facades in one city style, 4-8 storeys x 6-8 "
+              "bays per image (low brick, mid concrete, tall glass), tile ~12-30 m",
+    "roof": "ia.texture: flat roof gravel / tar membrane, seamless, top-down, tile 4 m",
+    "walls": "ia.texture: interior wall finish (plaster or paint), seamless, tile 2.5 m",
+    "floor": "ia.texture: floor (e.g. oak boards), seamless, top-down, tile 2 m",
+    "terrain": "ia.texture: grass and earth ground, seamless, top-down, tile 6 m",
+    "path": "ia.texture: dirt path / gravel, seamless, top-down, tile 2 m",
 }
 
 
@@ -162,7 +184,7 @@ class MB:
             self.mats.append(key)
         return self.mats.index(key)
 
-    def box(self, x0, y0, z0, x1, y1, z1, mat="blocking", bottom=False):
+    def box(self, x0, y0, z0, x1, y1, z1, mat="blocking", bottom=False, top=None):
         if x1 - x0 < 1e-4 or y1 - y0 < 1e-4 or z1 - z0 < 1e-4:
             return
         v = [self.bm.verts.new(p) for p in ((x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
@@ -171,8 +193,9 @@ class MB:
         if bottom:
             idx.append((0, 3, 2, 1))
         mi = self._mi(mat)
-        for f in idx:
-            self.bm.faces.new([v[i] for i in f]).material_index = mi
+        ti = self._mi(top) if top else mi  # the roof can wear another material than the walls
+        for k, f in enumerate(idx):
+            self.bm.faces.new([v[i] for i in f]).material_index = ti if k == 0 else mi
 
     def face(self, pts, mat):
         f = self.bm.faces.new([self.bm.verts.new(p) for p in pts])
@@ -259,7 +282,8 @@ def _kit(name):
     if kc is not None and o.name in kc.objects:
         w, d, h = kc.get("ia_size", (1, 1, 1))
         return {"name": o.name, "obj": o, "coll": kc, "card": bool(kc.get("ia_card")), "w": w, "d": d, "h": h,
-                "bc": Vector(kc.instance_offset)}
+                "bc": Vector(kc.instance_offset), "native": float(kc.get("ia_native", max(w, d, h))),
+                "tex_px": int(kc.get("ia_tex_px", 0))}
     bb = _bbox(o)
     if bb is None:
         raise ValueError(f"{o.name} has no geometry to instance")
@@ -280,7 +304,32 @@ def _kit(name):
     kc.instance_offset = bc
     kc["ia_size"] = [w, d, h]
     kc["ia_card"] = card
-    return {"name": o.name, "obj": o, "coll": kc, "card": card, "w": w, "d": d, "h": h, "bc": bc}
+    native, px = _native(o)
+    kc["ia_native"] = native or max(w, d, h)
+    kc["ia_tex_px"] = px
+    return {"name": o.name, "obj": o, "coll": kc, "card": card, "w": w, "d": d, "h": h, "bc": bc,
+            "native": float(kc["ia_native"]), "tex_px": px}
+
+
+def _native(o):
+    """The model's size as generated (its meshes' own bounds, before any object scale) and its largest texture's
+    pixel size: together they say how far the model has been blown up and how many texels a metre still gets."""
+    lo, hi, px = None, None, 0
+    for x in [o] + list(o.children_recursive):
+        if x.type != 'MESH' or not x.data or not len(x.data.vertices):
+            continue
+        b = [Vector(c) for c in x.bound_box]
+        l2 = Vector((min(p.x for p in b), min(p.y for p in b), min(p.z for p in b)))
+        h2 = Vector((max(p.x for p in b), max(p.y for p in b), max(p.z for p in b)))
+        lo = l2 if lo is None else Vector(map(min, lo, l2))
+        hi = h2 if hi is None else Vector(map(max, hi, h2))
+        for sl in x.material_slots:
+            m = sl.material
+            if m and m.node_tree:
+                for n in m.node_tree.nodes:
+                    if n.type == 'TEX_IMAGE' and n.image is not None:
+                        px = max(px, int(max(n.image.size[0], n.image.size[1])))
+    return (max(hi - lo) if lo is not None else 0.0), px
 
 
 def _place(info, loc, yaw, s, coll, name, cam=None, normal=None):
@@ -359,6 +408,123 @@ def _kits(kit):
     if extra:
         raise ValueError(f"unknown kit roles {sorted(extra)}: use buildings, props, trees, furniture")
     return out
+
+
+# ---------------- textures (generated ImagineArt images -> materials) ----------------
+SURFACES = ("road", "ground", "pavement", "plaza", "facade", "roof", "walls", "floor", "ceiling", "terrain", "path")
+
+
+def _tex_entries(v):
+    """A textures value -> list of {path | material, tile?, storeys?, bays?}."""
+    if v in (None, "", []):
+        return []
+    items = v if isinstance(v, (list, tuple)) else [v]
+    out = []
+    for it in items:
+        if isinstance(it, dict):
+            e = dict(it)
+            if not (e.get("path") or e.get("material")):
+                raise ValueError(f"texture entry {it} needs path (a generated image) or material (a name)")
+        elif isinstance(it, str):
+            e = {"material": it} if bpy.data.materials.get(it) is not None else {"path": it}
+        else:
+            raise ValueError(f"texture entry {it!r}: give an image path, a material name or {{path, tile}}")
+        if e.get("path"):
+            import os
+            p = bpy.path.abspath(e["path"])
+            if not os.path.isfile(p):
+                raise FileNotFoundError(f"texture image not found: {e['path']}")
+            e["path"] = p
+        elif bpy.data.materials.get(e["material"]) is None:
+            raise KeyError(f"no material named {e['material']!r}" + _near(e["material"], [m.name for m in bpy.data.materials]))
+        out.append(e)
+    return out
+
+
+def _with_tmp(fn):
+    """scene_kit's builders assign to meshes: build on a throwaway mesh, keep only the material."""
+    me = bpy.data.meshes.new("IA tmp texture target")
+    ob = bpy.data.objects.new("IA tmp texture target", me)
+    try:
+        return fn(ob.name)
+    finally:
+        bpy.data.objects.remove(ob, do_unlink=True)
+        if me.users == 0:
+            bpy.data.meshes.remove(me)
+
+
+def _surface_mat(key, e):
+    """A generated tileable image -> a seamless material at the surface's real tile size (scene_kit.make_material:
+    box projection in metres, per-object offset, no visible repeat, roughness and bump from the albedo)."""
+    import os
+    from . import scene_kit
+    if e.get("material"):
+        m = bpy.data.materials[e["material"]]
+        return m, {"material": m.name, "source": "material"}
+    tile = float(e.get("tile") or TILE.get(key, 2.0))
+    label = f"Env {key} {os.path.splitext(os.path.basename(e['path']))[0]}"
+    r = _with_tmp(lambda n: scene_kit.make_material(e["path"], [n], tile, label))
+    m = bpy.data.materials[r["material"]]
+    img = next((n.image for n in m.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image is not None
+                and n.image.size[0] > 64), None)
+    px = img.size[0] if img else 0
+    return m, {"material": m.name, "tile_m": tile, "px_per_m": round(px / tile, 1) if px else None}
+
+
+def _facade_mat(e):
+    """A generated facade image -> an IA Facade material whose repeat is sized from the image's own rhythm (bays and
+    storeys read from its pixels, STOREY_M a storey), with piers on the corners and floor lines on the ground."""
+    import os
+    from . import scene_kit
+    if e.get("material"):
+        m = bpy.data.materials[e["material"]]
+        bay = float(m.get("ia_bay_m", 3.0))
+        return m, {"material": m.name, "bay_m": bay, "storey_m": float(m.get("ia_storey_m", STOREY_M)),
+                   "source": "material"}
+    g = scene_kit.facade_grid(e["path"]) or {"bays": 4, "storeys": 4, "phase": [0.0, 0.0], "aspect": 1.0}
+    bays = int(e.get("bays") or g["bays"])
+    storeys = int(e.get("storeys") or g["storeys"])
+    tile_v = storeys * float(e.get("storey_m") or STOREY_M)
+    tile = float(e.get("tile") or tile_v * g.get("aspect", 1.0))
+    tile_v = tile / g.get("aspect", 1.0)  # make_facade's repeat height follows the image's aspect
+    # sanity: a bay is 1.2-4.5 m wide; a misread rhythm (half or double) is corrected
+    while tile / bays > 4.5 and bays < 64:
+        bays *= 2
+    while tile / bays < 1.2 and bays % 2 == 0 and bays > 2:
+        bays //= 2
+    ph = e.get("phase") or g["phase"]
+    align = {"bays": bays, "storeys": storeys, "phase": ph}
+    label = f"Env {os.path.splitext(os.path.basename(e['path']))[0]}"
+    r = _with_tmp(lambda n: scene_kit.make_facade(e["path"], [n], tile, label, windows=[bays, storeys], align=align))
+    m = bpy.data.materials[r["material"]]
+    img = scene_kit._image(e["path"])
+    return m, {"material": m.name, "tile_m": round(tile, 2), "bays": bays, "storeys": storeys,
+               "bay_m": round(tile / bays, 3), "storey_m": round(tile_v / storeys, 3),
+               "px_per_m": round(img.size[0] / tile, 1)}
+
+
+def _textures(kind, tex):
+    """Build every textured surface's material. Returns (mats: {key: material name}, facades: [info], report)."""
+    tex = dict(tex or {})
+    alias = {"terrain": "ground", "path": "road"} if kind == "landscape" else {}
+    bad = set(tex) - set(SURFACES)
+    if bad:
+        raise ValueError(f"unknown texture surfaces {sorted(bad)}: use {list(SURFACES)}")
+    mats, facades, rep = {}, [], {}
+    for key, v in tex.items():
+        es = _tex_entries(v)
+        if not es:
+            continue
+        if key == "facade":
+            for e in es:
+                m, info = _facade_mat(e)
+                facades.append(info)
+            rep["facade"] = facades
+            continue
+        m, info = _surface_mat(key, es[0])
+        mats[alias.get(key, key)] = m.name
+        rep[key] = info
+    return mats, facades, rep
 
 
 # ---------------- anchors ----------------
@@ -447,6 +613,41 @@ def _block_building(mb, fp, h, rng):
         mb.box(cx - a, cy - b, KERB + h, cx + a, cy + b, KERB + h + rng.uniform(2, 4.5))
 
 
+def _facade_block(coll, name, fp, h, rng, fac, mats):
+    """A building mass wearing a generated facade: walls in whole bays (so every corner lands on a pier), height in
+    whole storeys from the ground (floor lines level all round), setback tiers also in whole bays, roofs and roof
+    plant in the roof material. Its own object with its origin on the footprint's corner, so the facade material's
+    per-building offset and tint differ from its neighbours'."""
+    bay, storey = float(fac["bay_m"]), float(fac["storey_m"])
+    x0, y0, x1, y1 = fp
+    nx, ny = max(2, int((x1 - x0) / bay + 1e-6)), max(2, int((y1 - y0) / bay + 1e-6))
+    W, D = nx * bay, ny * bay
+    ox, oy = (x0 + x1) / 2 - W / 2, (y0 + y1) / 2 - D / 2
+    floors = max(2, int(round((h - KERB) / storey)))
+    top = floors * storey
+    mb = MB()
+    i0, j0, i1, j1, z = 0, 0, nx, ny, 0.0
+    if top > 34 and min(W, D) > 12 and min(nx, ny) >= 5:
+        pf = max(2, min(int(floors * 0.4), rng.randint(3, 6)))  # podium storeys
+        mb.box(0, 0, 0, W, D, pf * storey, "facade", top="roof")
+        k = max(1, int(min(nx, ny) * rng.uniform(0.12, 0.24)))
+        i0, j0, i1, j1, z = k, k, nx - k, ny - k, pf * storey
+        if top > 90 and min(i1 - i0, j1 - j0) >= 5:
+            mf = max(pf + 2, int(floors * rng.uniform(0.6, 0.75)))
+            mb.box(i0 * bay, j0 * bay, z, i1 * bay, j1 * bay, mf * storey, "facade", top="roof")
+            k = max(1, int(min(i1 - i0, j1 - j0) * rng.uniform(0.12, 0.2)))
+            i0, j0, i1, j1, z = i0 + k, j0 + k, i1 - k, j1 - k, mf * storey
+    mb.box(i0 * bay, j0 * bay, z, i1 * bay, j1 * bay, top, "facade", top="roof")
+    if rng.random() < 0.6:  # roof plant
+        cx, cy = (i0 + i1) * bay / 2, (j0 + j1) * bay / 2
+        a, b = (i1 - i0) * bay * rng.uniform(0.12, 0.25), (j1 - j0) * bay * rng.uniform(0.12, 0.25)
+        mb.box(cx - a, cy - b, top, cx + a, cy + b, top + rng.uniform(2, 4.5), "roof")
+    o = mb.build(name, coll, {"facade": fac["material"], "roof": mats.get("roof")})
+    o.location = (ox, oy, 0.0)
+    o["ia_facade_block"] = fac["material"]
+    return o
+
+
 def _markings(mb, seg):
     """Lane markings on one road segment: edge lines, centre line (double solid or dashed), lane dashes, zebras."""
     ax, c, w, a, b, lanes = seg["axis"], seg["c"], seg["w"], seg["a"], seg["b"], seg["lanes"]
@@ -506,13 +707,15 @@ def _lamp_box(mb, x, y, z, toward):
     mb.box(ex - 0.3, ey - 0.15, z + 5.7, ex + 0.3, ey + 0.15, z + 5.85, "metal")
 
 
-def _urban(kind, coll, size, rng, style, kits, mats, density):
-    """Shared by city and street: blocks (pavement slab, BSP lots, buildings), roads, markings, street furniture."""
+def _urban(kind, coll, size, rng, style, kits, mats, density, facades=()):
+    """Shared by city and street: blocks (pavement slab, BSP lots, buildings), roads, markings, street furniture.
+    Buildings: kit models when they keep their texel density; facade blocks (generated facades on box masses) when
+    the kit would be blown up past KIT_SCALE_MAX (the kit then stays on the hero lots and the landmark)."""
     city = kind == "city"
     W, D = size
     hw, hd = W / 2, D / 2
     pave = float(style.get("pavement", 3.5 if city else 4.0))
-    out = {"needs": [], "placeholders": 0, "instances": 0, "anchors": {}}
+    out = {"needs": [], "placeholders": 0, "instances": 0, "anchors": {}, "texel_density": {}}
     if city:
         aw = float(style.get("avenue_width", 18.0))
         sw = float(style.get("street_width", 10.0))
@@ -545,6 +748,7 @@ def _urban(kind, coll, size, rng, style, kits, mats, density):
     G = max(W, D) * (3.0 if city else 4.0)
     ground.face([(-G, -G, 0), (G, -G, 0), (G, G, 0), (-G, G, 0)], "asphalt")
     gobj = ground.build("IA Env ground", coll, {"asphalt": mats.get("road") or mats.get("ground")}, surface=True)
+    gobj["ia_surface_kind"] = "road"
     pav, mk, blk, props = MB(), MB(), MB(), MB()
     lots = []
     for i, (x0, x1) in enumerate(xs):
@@ -594,29 +798,79 @@ def _urban(kind, coll, size, rng, style, kits, mats, density):
         _markings(mk, s)
     # buildings
     bk = kits["buildings"]
-    if bk:
+    td = out["texel_density"]
+    mode = str(style.get("buildings", "auto")).lower()
+    if mode not in ("auto", "kit", "blocks"):
+        raise ValueError(f"style.buildings must be auto, kit or blocks (got {mode!r})")
+    ranked = sorted(lots, key=lambda L: L["h"])
+
+    def kit_scale(info, L, yaw):
+        fp = L["fp"]
+        s_fp = _fit(info, fp[2] - fp[0], fp[3] - fp[1], yaw=yaw)
+        s = max(min(s_fp, 1.3 * L["h"] / max(info["h"], 1e-3)), 0.45 * s_fp)
+        return min(s, 320.0 / max(info["h"], 1e-3))
+
+    def blown(info, s):  # how far past its generated size, and texels per metre along its longest side
+        world = max(info["w"], info["d"], info["h"]) * s
+        return world / max(info.get("native") or world, 1e-6), (info.get("tex_px") or 0) / max(world, 1e-6)
+    factor = 0.0
+    if bk and lots:
+        med = sorted(lots, key=lambda L: (L["fp"][2] - L["fp"][0]) * (L["fp"][3] - L["fp"][1]))[len(lots) // 2]
+        factor = max(blown(i, kit_scale(i, med, med["yaw"]))[0] for i in bk)
+    use_blocks = bool(facades) and (mode == "blocks" or (mode == "auto" and (not bk or factor > KIT_SCALE_MAX)))
+    hero = set()
+    if use_blocks and bk:
+        n_hero = max(0, int(style.get("hero_lots", HERO_LOTS)))
+        hero = {id(L) for L in ranked[len(ranked) - n_hero:]} if n_hero else set()
+    kit_lots = [L for L in ranked if id(L) in hero] if use_blocks else (ranked if bk else [])
+    kit_stats = {}
+    if kit_lots:
         order = sorted(range(len(bk)), key=lambda i: bk[i]["h"] / max(bk[i]["w"], bk[i]["d"], 1e-3))
-        ranked = sorted(lots, key=lambda L: L["h"])
-        for n, L in enumerate(ranked):
-            f = n / max(1, len(ranked) - 1)
+        for n, L in enumerate(kit_lots):
+            f = n / max(1, len(kit_lots) - 1)
             pick = order[min(len(order) - 1, max(0, int(f * len(order) + rng.uniform(-0.6, 0.6))))]
             info = bk[pick]
             fp = L["fp"]
             yaw = L["yaw"] + (math.pi if rng.random() < 0.15 else 0.0)
-            s_fp = _fit(info, fp[2] - fp[0], fp[3] - fp[1], yaw=yaw)
-            # keep the height profile: a slender piece on a low lot gets smaller (down to 45% of the lot width)
-            s = max(min(s_fp, 1.3 * L["h"] / max(info["h"], 1e-3)), 0.45 * s_fp)
-            s = min(s, 320.0 / max(info["h"], 1e-3))
-            _place(info, (L["c"][0], L["c"][1], KERB), yaw, s, coll, f"IA Env building {n + 1:03d}")
+            s = kit_scale(info, L, yaw)
+            _place(info, (L["c"][0], L["c"][1], KERB), yaw, s, coll, f"IA Env building {ranked.index(L) + 1:03d}")
             out["instances"] += 1
+            fx, px = blown(info, s)
+            kit_stats.setdefault(info["name"], []).append((fx, px))
+    for name, v in kit_stats.items():
+        td[f"kit {name}"] = {"buildings": len(v), "scale_x": round(sum(a for a, _ in v) / len(v), 1),
+                             "px_per_m": round(sum(b for _, b in v) / len(v), 1),
+                             "role": "hero lots" if use_blocks else "every lot"}
+    if use_blocks:
+        fstats = {}
+        rest = [L for L in ranked if id(L) not in hero]
+        for n, L in enumerate(rest):
+            f = n / max(1, len(rest) - 1)  # facades are listed low-rise first: taller lots take later ones
+            fac = facades[min(len(facades) - 1, max(0, int(f * len(facades) + rng.uniform(-0.45, 0.45))))]
+            _facade_block(coll, f"IA Env facade building {ranked.index(L) + 1:03d}", L["fp"], L["h"], rng, fac, mats)
+            fstats[fac["material"]] = fstats.get(fac["material"], 0) + 1
+        for fac in facades:
+            if fac["material"] in fstats:
+                td[f"facade {fac['material']}"] = {"buildings": fstats[fac["material"]], "px_per_m": fac.get("px_per_m"),
+                                                   "bay_m": fac["bay_m"], "storey_m": fac["storey_m"]}
+        out["facade_blocks"] = len(rest)
+        out["building_mode"] = "facade blocks" + (f" + kit on {len(kit_lots)} hero lots" if kit_lots else "")
+    elif bk:
+        out["building_mode"] = "kit"
+        if factor > KIT_SCALE_MAX:
+            out["needs"].append(f"{NEED['facade']} — the kit is blown up x{factor:.0f} on a typical lot, so its "
+                                f"texture smears; with facades the lots become facade blocks (kit on hero lots)")
     else:
+        out["building_mode"] = "blocking"
         for n, L in enumerate(lots):
             mb = MB()
             _block_building(mb, L["fp"], L["h"], rng)
             mb.build(f"IA Blocking building {n + 1:03d}", coll, {"blocking": mats.get("walls")})
             out["placeholders"] += 1
         out["needs"].append(f"{min(6, max(3, len(lots) // 30))} building models in one style (ia.model3d: "
-                            f"varied heights, mid-rise to tower; they fill {len(lots)} lots)")
+                            f"varied heights, mid-rise to tower; they fill {len(lots)} lots) or facade textures")
+        out["needs"].append(NEED["facade"])
+    out["kit_scale_x"] = round(factor, 1) if bk else None
     # street furniture along the main road's pavements
     main = [s for s in segs if s["axis"] == "y" and abs(s["c"]) < 1e-3] or [s for s in segs if s["axis"] == "y"]
     lamp_spots, tree_spots = [], []
@@ -675,8 +929,10 @@ def _urban(kind, coll, size, rng, style, kits, mats, density):
         trees.build("IA Blocking trees", coll, {})
         out["placeholders"] += 1
         out["needs"].append("1-3 street tree models or tree cutout cards (ia.model3d / ia.cutout, one species)")
-    pav.build("IA Env pavements", coll, {"pavement": mats.get("pavement") or mats.get("floor"),
-                                          "plaza": mats.get("pavement") or mats.get("floor")}, surface=True)
+    po = pav.build("IA Env pavements", coll, {"pavement": mats.get("pavement") or mats.get("floor"),
+                                               "plaza": mats.get("plaza") or mats.get("pavement") or mats.get("floor")},
+                   surface=True)
+    po["ia_surface_kind"] = "pavement"
     if not mk.empty():
         mk.build("IA Env lane markings", coll, {})
     # landmark closing the vista at the end of the main road
@@ -691,6 +947,11 @@ def _urban(kind, coll, size, rng, style, kits, mats, density):
         s = min(_fit(info, lw, lw), 360.0 / max(info["h"], 1e-3))
         _place(info, (lm[0], lm[1], KERB), math.pi, s, coll, "IA Env landmark")
         out["instances"] += 1
+    elif facades:  # the tallest facade on a landmark-sized block stands in
+        _facade_block(coll, "IA Env landmark", (lm[0] - lw / 2, lm[1] - lw / 2, lm[0] + lw / 2, lm[1] + lw / 2),
+                      (170.0 if city else 48.0), random.Random(rng.random()), facades[-1], mats)
+        out["needs"].append("optional: 1 landmark building model (ia.model3d) to close the vista at the end of the "
+                            + ("avenue" if city else "street") + " (a facade block stands in)")
     else:
         mb = MB()
         _block_building(mb, (lm[0] - lw / 2, lm[1] - lw / 2, lm[0] + lw / 2, lm[1] + lw / 2),
@@ -862,8 +1123,6 @@ def _interior(coll, style, kits, mats, rng, size):
         out["placeholders"] += 1
     if missing:
         out["needs"].append(f"{len(missing)} furniture models in one interior style (ia.model3d): " + ", ".join(missing))
-    if not mats.get("floor"):
-        out["needs"].append("a floor texture (ia.texture, e.g. oak boards) and a wall finish")
     out["needs"].append("a view for the windows (ia.backdrop or ia.sky)")
     a = out["anchors"]
     a["centre"] = (0.0, 0.0, 0.0)
@@ -989,7 +1248,7 @@ def _landscape(coll, style, kits, mats, rng, size, density, seed):
         _place(info, (bx, yb, hgt(bx, yb) - 0.2), math.pi / 2, _size_for(info, "house"), coll, "IA Env building")
         out["instances"] += 1
     if not mats.get("ground"):
-        out["needs"].append("a ground texture (ia.texture: grass and earth) and a sky (ia.sky)")
+        out["needs"].append("a sky (ia.sky)")
     a = out["anchors"]
     hy = -half * 0.15
     a["hero_spot"] = (px(hy), hy, hgt(px(hy), hy) + 0.06)
@@ -1058,10 +1317,18 @@ def env_build(args):
     cards]}, style?: per kind (city: block [x, y], street_width, avenue_width, pavement, heights [min, max],
     height_profile tall_centre|even|random, avenue_axis x|y, lot_max; street: street_width, lot_depth, heights;
     interior: w, d, h, windows, window_size [w, h], sill, door, ceiling; landscape: relief, path_width, resolution;
-    studio: w, d, h, radius, plinth, plinth_height, product_size), materials?: {ground?, road?, pavement?, walls?,
-    floor?, ceiling?, furniture?: material names}, origin?: [x, y, z], yaw?: degrees}.
+    studio: w, d, h, radius, plinth, plinth_height, product_size; city/street also buildings auto|kit|blocks,
+    hero_lots (2)), materials?: {ground?, road?, pavement?, plaza?, roof?, walls?, floor?, ceiling?, furniture?:
+    material names}, textures?: {road?, ground?, pavement?, plaza?, roof?, facade?, walls?, floor?, ceiling?,
+    terrain?, path?: generated ImagineArt image path(s), material name(s) or {path, tile?} ({path, storeys?, bays?,
+    tile?} for a facade; list facades low-rise first)}, weathering?: true (default, subtle, city/street) | false |
+    {dirt?, edges?, wet?, streaks?, kerb?, strength?}, origin?: [x, y, z], yaw?: degrees}.
     Lays out the kind, instances the kit, leaves "IA Blocking ..." boxes where no kit piece fits and lists them in
-    `needs`. Returns anchors (also "IA Anchor <name>" empties). A re-run of the same kind replaces it."""
+    `needs`. Texture images become seamless materials at real tile sizes (asphalt 4 m, paving 2 m, facades sized
+    from their own storeys and bays); every surface left without one is `textured: false` with the generation to
+    make in `needs`. Kit buildings blown up past KIT_SCALE_MAX become facade blocks when facades are given (the kit
+    keeps the hero lots and the landmark); `texel_density` reports px per metre per building group and surface.
+    Returns anchors (also "IA Anchor <name>" empties). A re-run of the same kind replaces it."""
     kind = (args.get("kind") or "").lower()
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {list(KINDS)}" + _near(kind, list(KINDS)))
@@ -1078,12 +1345,19 @@ def env_build(args):
     if sz is not None:
         size = (float(sz), float(sz)) if isinstance(sz, (int, float)) else (float(sz[0]), float(sz[1] if len(sz) > 1 else sz[0]))
     kits = _kits(args.get("kit"))
+    tmats, facades, trep = _textures(kind, args.get("textures"))
+    for k, v in tmats.items():
+        mats.setdefault(k, v)
+    if kind in ("city", "street") and not mats.get("roof") and (mats.get("road") or mats.get("ground")):
+        mats["roof"] = mats.get("road") or mats.get("ground")  # tar-and-gravel roofs read like the road surface
+        trep["roof"] = {"material": mats["roof"], "source": "the road texture (tar roof)"}
     coll = _collection(f"IA Env {kind}")
     _clear(coll)
     for o in [o for o in bpy.data.objects if o.get("ia_env") == kind and o.get("ia_anchor")]:
         bpy.data.objects.remove(o, do_unlink=True)
     if kind in ("city", "street"):
-        out = _urban(kind, coll, size or ((320.0, 320.0) if kind == "city" else (170.0, 170.0)), rng, style, kits, mats, density)
+        out = _urban(kind, coll, size or ((320.0, 320.0) if kind == "city" else (170.0, 170.0)), rng, style, kits, mats,
+                     density, facades)
         unused = kits["furniture"]
         out["unused"] = [i["name"] for i in unused]
     elif kind == "interior":
@@ -1112,14 +1386,67 @@ def env_build(args):
     res = {"kind": kind, "collection": coll.name, "objects": len(coll.all_objects),
            "instances": out["instances"], "placeholders": out["placeholders"], "anchors": anchors,
            "needs": out["needs"], "seed": seed}
-    for k in ("lots", "room", "ground"):
-        if k in out:
+    for k in ("lots", "room", "ground", "building_mode", "facade_blocks", "kit_scale_x"):
+        if out.get(k) is not None:
             res[k] = out[k]
+    # ---- what is textured by a generated image, and what still needs one ----
+    want = {"city": ("road", "pavement", "plaza", "facade", "roof"), "street": ("road", "pavement", "facade", "roof"),
+            "interior": ("walls", "floor"), "landscape": ("terrain", "path"), "studio": ()}[kind]
+    have = {"road": bool(mats.get("road") or mats.get("ground")), "pavement": bool(mats.get("pavement") or mats.get("floor")),
+            "plaza": bool(mats.get("plaza") or mats.get("pavement") or mats.get("floor")), "roof": bool(mats.get("roof")),
+            "facade": out.get("building_mode", "").startswith(("facade", "kit")), "walls": bool(mats.get("walls")),
+            "floor": bool(mats.get("floor")), "terrain": bool(mats.get("ground")), "path": bool(mats.get("road"))}
+    if kind in ("city", "street") and not out.get("facade_blocks"):
+        want = tuple(w for w in want if w != "roof")  # no facade blocks: no flat roofs of ours in view
+    res["textured"] = {w: have[w] for w in want}
+    for w in want:
+        if not have[w] and w != "facade":  # the facade line comes from the building pass, with its reason
+            res["needs"].append(NEED[w])
+    if trep:
+        res["textures"] = trep
+    td = dict(out.get("texel_density") or {})
+    for k, v in trep.items():
+        if isinstance(v, dict) and v.get("px_per_m"):
+            td[f"surface {k}"] = {"px_per_m": v["px_per_m"], "tile_m": v.get("tile_m")}
+    if td:
+        res["texel_density"] = td
+    # ---- weathering: a subtle default on cities and streets ----
+    wa = args.get("weathering", kind in ("city", "street"))
+    if wa:
+        from . import scene_kit
+        wargs = dict(CITY_WEATHER) if wa is True else dict(wa)
+        wargs.setdefault("ground", float((args.get("origin") or (0, 0, 0))[2]) if len(args.get("origin") or ()) > 2 else 0.0)
+        objs = [o for o in coll.all_objects if o.type == 'MESH' and not o.get("ia_instance_of")]
+        if objs:
+            w = scene_kit.weathering(objs, wargs)
+            res["weathering"] = {"materials": len(w.get("weathered", [])), "effects": w.get("effects")}
     if out.get("unused"):
         res["unused_kit"] = out["unused"]
     if any(kits.values()):
         res["kit_note"] = f"kit sources moved into the hidden '{KIT_ROOT}' collection; copies are instances"
     return res
+
+
+CITY_WEATHER = {"dirt": 0.55, "edges": 0.4, "wet": 0.3, "streaks": 0.5, "kerb": 0.6, "strength": 0.6}
+
+
+def weathering(args):
+    """args: {objects? | materials?: names (default: every "IA Env ..." collection's meshes), dirt?, edges?, wet?,
+    streaks?, kerb?: 0..1, strength?: 0..1, ground?: world z of the street (0), remove?: true}. A reversible layer on generated-texture materials (see
+    scene_kit.weathering); nodes "IA Weather ..."; re-running replaces it, remove restores the material."""
+    from . import scene_kit
+    tgt = []
+    for k in ("objects", "materials"):
+        v = args.get(k)
+        if v:
+            tgt += [v] if isinstance(v, str) else list(v)
+    if not tgt:
+        tgt = [o for c in bpy.data.collections if c.name.startswith("IA Env ") for o in c.all_objects
+               if o.type == 'MESH' and not o.get("ia_instance_of")]
+        if not tgt:
+            raise ValueError("weathering: give objects or materials (no IA Env collection to default to)")
+    opts = {k: args[k] for k in ("dirt", "edges", "wet", "streaks", "kerb", "strength", "ground", "remove") if k in args}
+    return scene_kit.weathering(tgt, opts)
 
 
 def _surfaces(arg):
@@ -1371,4 +1698,5 @@ def env_anchors(args):
     return {"anchors": out, "count": len(out)}
 
 
-COMMANDS = {"env_build": (env_build, "edit"), "scatter": (scatter, "edit"), "env_anchors": (env_anchors, "read")}
+COMMANDS = {"env_build": (env_build, "edit"), "scatter": (scatter, "edit"), "env_anchors": (env_anchors, "read"),
+            "weathering": (weathering, "edit")}

@@ -15,7 +15,14 @@ Feature fields:
   the caller's values win), output: {path, extra: [paths], ext},
   import: image_plane | video_plane | model | hdri | file | material | facade | backdrop | cutout | cutout_video | sound
   (the last six are scene_kit.py pieces),
-  price: human text (est.), timeout: s, license: note
+  price: human text (est.), timeout: s, license: note,
+  settings_schema: {model: [{name, type: bool | int | float | enum, choices (enum), default (the server's; null = the
+          server picks), min, max, help}]} (the model's own `settings`; jobs.build_args refuses unknown names and
+          values for a listed model, and passes a model that isn't listed through unchecked),
+  presets: {id: {label, description, cost_note?, settings: {model: {setting: value}}}} (params.preset; the chosen
+          model's map replaces model_defaults' settings, params.settings wins over it, a null there drops the key),
+  default_preset: the preset the panel starts on (no params.preset = model_defaults, kept equal to it),
+  beta: shown as "(beta)" in the panel; not yet verified on production
 """
 import json
 import os
