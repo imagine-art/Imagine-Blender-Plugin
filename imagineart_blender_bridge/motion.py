@@ -723,25 +723,53 @@ def crowd(args):
 
 # ---------------- vehicle rig: a generated car is one mesh; give it wheels that turn and lights that light ----------------
 def _wheel_clusters(co, up_i, up_s, fwd_i, lat_i, bottom, H):
-    """The four tyre contact patches: the lowest vertices, split front/back and left/right."""
+    """The tyre contact patches -> {(axle, side): [points]}. axle counts 0.. from the -fwd_i end; side is -1 / +1 along
+    lat_i, or 0 for a wheel on the centre line (motorbike, bicycle). 2 in line, 4 (2 axles), 6 (3 axles, trucks) and
+    up to 4 axles. How: the lowest vertices are clustered along the long axis by gaps (one row per axle), and a row is
+    split left/right only when it is wide and has a clear gap in the middle (a single tyre's patch is narrow)."""
     low = [c for c in co if c[up_i] * up_s < bottom + 0.06 * H]
     if len(low) < 8:
         raise ValueError("could not find the tyres (no contact patches at the bottom of the mesh)")
-    fmid = (min(c[fwd_i] for c in low) + max(c[fwd_i] for c in low)) / 2
-    lmid = (min(c[lat_i] for c in low) + max(c[lat_i] for c in low)) / 2
+    L = max(c[fwd_i] for c in co) - min(c[fwd_i] for c in co)
+    W = max(c[lat_i] for c in co) - min(c[lat_i] for c in co)
+    low.sort(key=lambda c: c[fwd_i])
+    rows = [[low[0]]]
+    for a, b in zip(low, low[1:]):
+        if b[fwd_i] - a[fwd_i] > 0.05 * L:
+            rows.append([])
+        rows[-1].append(b)
+    big = max(len(r) for r in rows)
+    rows = [r for r in rows if len(r) >= max(4, 0.12 * big)]  # stray low points (a splitter, an exhaust) are not axles
+    if len(rows) == 1 and (rows[0][-1][fwd_i] - rows[0][0][fwd_i]) > 0.5 * L:
+        # one long contact (an underbody near the ground joins the axles): fall back to front/back halves
+        r = rows[0]
+        mid = (r[0][fwd_i] + r[-1][fwd_i]) / 2
+        rows = [[c for c in r if c[fwd_i] <= mid], [c for c in r if c[fwd_i] > mid]]
+    if not 2 <= len(rows) <= 4:
+        raise ValueError(f"found {len(rows)} rows of ground contact along the length, not 2-4 axles")
     groups = {}
-    for c in low:
-        groups.setdefault((c[fwd_i] > fmid, c[lat_i] > lmid), []).append(c)
-    if len(groups) != 4:
-        raise ValueError(f"found {len(groups)} tyre patches, not 4")
+    for ai, r in enumerate(rows):
+        ls = sorted(c[lat_i] for c in r)
+        if ls[-1] - ls[0] > 0.35 * W:
+            g, cut = max((ls[i + 1] - ls[i], (ls[i + 1] + ls[i]) / 2) for i in range(len(ls) - 1))
+            if g < 0.12 * W:
+                raise ValueError(f"axle {ai}: a wide ground contact with no gap (a slab or a skirt, not two tyres)")
+            for c in r:
+                groups.setdefault((ai, 1 if c[lat_i] > cut else -1), []).append(c)
+        else:
+            groups[(ai, 0)] = list(r)
+    sides = {s for _, s in groups}
+    if 0 in sides and len(sides) > 1 and len(rows) == 2:
+        raise ValueError("one axle has two tyres and the other one centred: not a vehicle shape we can rig")
     return groups
 
 
 def vehicle_rig(args):
     """args: {object, forward_axis: "+X"|"-X"|"+Y"|"-Y" (the car's front, local; same as drive), wheels?: true,
-    headlights?: true, taillights?: true, headlight_w?: 600, beam_deg?: 50}. Splits the four wheels out of a
-    single-mesh car (generated models are one mesh) as children that drive() spins, and adds headlight spots and red
-    taillights. Run it once, then drive with wheels = the returned names. Re-running keeps the wheels, redoes the lights."""
+    headlights?: true, taillights?: true, headlight_w?: 600, beam_deg?: 50}. Splits the wheels out of a single-mesh
+    vehicle (generated models are one mesh: 2 in line for a motorbike/bicycle, 4 for a car, 6 for a three-axle truck)
+    as children that drive() spins, named F/M/R + L/R (the vehicle's own left/right), and adds headlight spots and red
+    taillights (one each, centred, on a two-wheeler). Returns wheel_count. Run it once, then drive with wheels = the returned names. Re-running keeps the wheels, redoes the lights."""
     import bmesh, math
     o = _obj(args["object"])
     if o.type != 'MESH':
@@ -765,6 +793,9 @@ def vehicle_rig(args):
     bottom, H = min(hs), max(hs) - min(hs)
     L = ext[fwd_i][1] - ext[fwd_i][0]
     W = ext[lat_i][1] - ext[lat_i][0]
+    upv = Vector((0.0, 0.0, 0.0))
+    upv[up_i] = up_s
+    right_s = 1.0 if fwd.cross(upv)[lat_i] > 0 else -1.0  # forward x up = the vehicle's right, along lat_i
     tag = f"IA Wheel {o.name} "
     wheels = [w for w in bpy.data.objects if w.name.startswith(tag) and w.parent == o]
     made = []
@@ -774,17 +805,24 @@ def vehicle_rig(args):
         bm = bmesh.new()
         bm.from_mesh(me)
         bm.faces.ensure_lookup_table()
-        for (front, right), pts in sorted(groups.items()):
+        axles = sorted({a for a, _ in groups})
+        order = axles if fwd_s < 0 else axles[::-1]  # front to back (axle 0 is at the -fwd_i end)
+        names = {2: ["F", "R"], 3: ["F", "M", "R"], 4: ["F", "M1", "M2", "R"]}.get(len(order))
+        label = dict(zip(order, names))
+        for (axle, side), pts in sorted(groups.items()):
             f0, f1 = min(c[fwd_i] for c in pts), max(c[fwd_i] for c in pts)
             l0, l1 = min(c[lat_i] for c in pts), max(c[lat_i] for c in pts)
             chord = (f1 - f0) / 2
-            r = max(0.045 * L, min(0.1 * L, (chord * chord + hh * hh) / (2 * hh)))
+            sag = min(hh, max(1e-6, max(c[up_i] * up_s for c in pts) - bottom))  # the patch's real height (coarse meshes)
+            r = max(0.045 * L, min((0.2 if side == 0 else 0.1) * L, (chord * chord + sag * sag) / (2 * sag)))
             fc, hc = (f0 + f1) / 2, bottom + r
             tw = max(l1 - l0, 0.08 * W)
-            if right:   # outer side is +lat: up to the body's edge
+            if side > 0:   # outer side is +lat: up to the body's edge
                 lo_l, hi_l = l0 - 0.25 * tw, ext[lat_i][1]
-            else:
+            elif side < 0:
                 lo_l, hi_l = ext[lat_i][0], l1 + 0.25 * tw
+            else:          # a wheel on the centre line: its sidewalls bulge past the contact patch
+                lo_l, hi_l = l0 - 1.0 * tw, l1 + 1.0 * tw
             rr = (r * 1.04) ** 2
             def inside(v):
                 c = v.co
@@ -793,7 +831,7 @@ def vehicle_rig(args):
             if len(faces) < 20:
                 continue
             centre = Vector((0.0, 0.0, 0.0))
-            centre[fwd_i], centre[lat_i], centre[up_i] = fc, (lo_l + hi_l) / 2 if False else (l0 + l1) / 2, hc * up_s
+            centre[fwd_i], centre[lat_i], centre[up_i] = fc, (l0 + l1) / 2, hc * up_s
             wb = bmesh.new()
             vmap = {}
             for f in faces:
@@ -815,7 +853,7 @@ def vehicle_rig(args):
                 for f, nf in zip(faces, wb.faces):
                     for la, lb in zip(f.loops, nf.loops):
                         lb[uv_dst].uv = la[uv_src].uv
-            wm = bpy.data.meshes.new(f"{tag}{'F' if front == (fwd_s > 0) else 'R'}{'R' if right else 'L'}")
+            wm = bpy.data.meshes.new(f"{tag}{label[axle]}{'' if side == 0 else ('R' if side * right_s > 0 else 'L')}")
             wb.to_mesh(wm)
             wb.free()
             for m in me.materials:
@@ -856,16 +894,23 @@ def vehicle_rig(args):
         if aim is not None:
             lo_.rotation_euler = aim.to_track_quat('-Z', 'Z' if up_i == 2 else 'Y').to_euler()
         lights.append(lo_.name)
+    # a two-wheeler (two wheels on the centre line) has one head lamp and one tail lamp
+    two = len(wheels) == 2 or (not wheels and o.get("ia_wheel_count") == 2)
+    pairs = ((("", 0),) if two else (("L", -right_s), ("R", right_s)))
     if args.get("headlights", True):
         d = Vector((0.0, 0.0, 0.0)); d[fwd_i] = fwd_s; d[up_i] = -0.1 * up_s
-        for side, k in (("Head L", -1), ("Head R", 1)):
-            add(side, 'SPOT', front_f - fwd_s * 0.02 * L, lc + k * 0.32 * W, bottom + 0.42 * H,
-                float(args.get("headlight_w", 600)), (1.0, 0.93, 0.82), aim=d)
+        for side, k in pairs:
+            add(f"Head {side}".strip(), 'SPOT', front_f - fwd_s * 0.02 * L, lc + k * 0.32 * W,
+                bottom + (0.6 if two else 0.42) * H, float(args.get("headlight_w", 600)), (1.0, 0.93, 0.82), aim=d)
     if args.get("taillights", True):
-        for side, k in (("Tail L", -1), ("Tail R", 1)):
-            add(side, 'POINT', back_f + fwd_s * 0.02 * L, lc + k * 0.34 * W, bottom + 0.55 * H, 6.0, (1.0, 0.05, 0.02))
+        for side, k in pairs:
+            add(f"Tail {side}".strip(), 'POINT', back_f + fwd_s * 0.02 * L, lc + k * 0.34 * W, bottom + 0.55 * H, 6.0,
+                (1.0, 0.05, 0.02))
     o["ia_vehicle_forward"] = fwd_key
-    return {"object": o.name, "wheels": [w.name for w in wheels], "split_now": [w.name for w in made],
+    if wheels:
+        o["ia_wheel_count"] = len(wheels)
+    return {"object": o.name, "wheels": [w.name for w in wheels], "wheel_count": len(wheels),
+            "split_now": [w.name for w in made],
             "lights": lights, "note": "drive it with wheels = these names (and the same forward_axis)"}
 
 

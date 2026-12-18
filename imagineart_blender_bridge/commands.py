@@ -688,8 +688,31 @@ COMMANDS = {
     "exec": (run_python, "code"),
 }
 
-# Staging commands (2026-12-18): light and looks, camera and checks, motion. Each module keeps its own COMMANDS.
-for _mod in ("looks", "cine", "motion", "models"):
+STAGING = ("looks", "cine", "motion", "models")
+
+
+def reload_staging(args):
+    """args: {}. Re-read the staging modules (looks, cine, motion, models) from the installed add-on on disk, so an
+    update applies without restarting Blender. The panel UI and the core (link, jobs) still need a restart."""
+    import importlib
+    import sys
+    done = []
+    for name in STAGING:
+        full = f"{__package__}.{name}"
+        mod = sys.modules.get(full)
+        mod = importlib.reload(mod) if mod else importlib.import_module(full)
+        COMMANDS.update(mod.COMMANDS)
+        done.append(name)
+    import os
+    man = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_manifest.toml")
+    ver = next((ln.split("=", 1)[1].strip().strip('"') for ln in open(man) if ln.startswith("version")), "?")
+    return {"reloaded": done, "version_on_disk": ver, "commands": len(COMMANDS)}
+
+
+COMMANDS["reload_staging"] = (reload_staging, "code")
+
+# Staging commands (2026-12-18): light and looks, camera and checks, motion, models. Each module keeps its own COMMANDS.
+for _mod in STAGING:
     try:
         COMMANDS.update(__import__(f"{__package__}.{_mod}", fromlist=["COMMANDS"]).COMMANDS)
     except ImportError:

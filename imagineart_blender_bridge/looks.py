@@ -84,6 +84,25 @@ PRESETS = {
         windows=1.5, wet=True, god_rays=False),
 }
 
+# Self-calibration per preset.
+# mid: where the frame's mid-tones land (scene-linear log-average after exposure; 0.18 = a grey card in daylight).
+#      Night presets sit lower (dark but readable). The metering render sets exposure to hit it.
+# hero: (key colour, key irradiance W/m2, rim colour, rim irradiance) of the soft spots aimed at the hero.
+# lamps: (colour, irradiance W/m2 on the ground under each lamp) of the practicals added under emissive lamp heads,
+#        or None (day presets: no practicals).
+CALIB = {
+    "golden_hour": dict(mid=0.17, hero=(3600, 1.2, 9000, 1.5), lamps=None),
+    "sunny_day": dict(mid=0.18, hero=(5600, 0.8, 7000, 1.0), lamps=None),
+    "overcast": dict(mid=0.18, hero=(6500, 1.0, 7000, 0.8), lamps=None),
+    "blue_hour": dict(mid=0.085, hero=(4300, 2.0, 9500, 3.0), lamps=(3000, 7.0)),
+    "neon_night": dict(mid=0.07, hero=(6000, 1.6, (0.9, 0.3, 1.0), 3.0), lamps=(2900, 7.0)),
+    "noir": dict(mid=0.09, hero=(5000, 2.5, 7000, 3.0), lamps=(3600, 7.0)),
+    "studio": dict(mid=0.18, hero=None, lamps=None),  # studio's three-point rig already lights the subject
+    "storm": dict(mid=0.13, hero=(6500, 1.0, 7500, 1.2), lamps=None),
+}
+LAMP_WORDS = ("lamp", "light", "lantern", "streetlight", "bulb", "sconce")
+NOT_LAMP_WORDS = ("pole", "post", "stand", "base", "column", "bracket")
+
 
 # ---------------- helpers ----------------
 def _kelvin_rgb(k):
@@ -170,7 +189,9 @@ def _measure():
         flat = sz < max(0.3, 0.03 * max(sx, sy))
         big = sx * sy >= max(25.0, 0.2 * span_area)
         low = a.z <= lo.z + 0.5 + 0.05 * (hi.z - lo.z)
-        (ground if flat and big and low else rest).append(o)
+        # a ground covers its footprint; a joined mesh of scattered lamp heads or poles spans as wide but does not
+        is_ground = flat and big and low and not _all_emissive(o) and _cover(o, sx * sy) >= 0.2
+        (ground if is_ground else rest).append(o)
     content = rest or meshes
     clo = Vector((min(info[o][0].x for o in content), min(info[o][0].y for o in content), min(info[o][0].z for o in content)))
     chi = Vector((max(info[o][1].x for o in content), max(info[o][1].y for o in content), max(info[o][1].z for o in content)))
@@ -184,6 +205,24 @@ def _measure():
             facades.append(o)
     ground_z = min((info[o][1].z for o in ground), default=lo.z)
     return dict(meshes=meshes, ground=ground, facades=facades, lo=clo, hi=chi, extent=extent, ground_z=ground_z)
+
+
+def _cover(o, footprint):
+    """Upward-facing area of a mesh / its world footprint (1 = a solid floor; ~0 = scattered small parts)."""
+    me = o.data
+    n = len(me.polygons)
+    if n == 0 or footprint <= 0:
+        return 0.0
+    if n > 400000:
+        return 1.0  # too big to sum cheaply; assume a real surface
+    import numpy as np
+    area = np.empty(n, np.float32)
+    nrm = np.empty(n * 3, np.float32)
+    me.polygons.foreach_get("area", area)
+    me.polygons.foreach_get("normal", nrm)
+    s = o.matrix_world.to_scale()
+    up = np.abs(nrm.reshape(-1, 3)[:, 2]) > 0.7
+    return float(area[up].sum()) * abs(s.x * s.y) / footprint
 
 
 def _not_facade(o):
@@ -666,6 +705,9 @@ def _clear_made():
     c = bpy.data.collections.get(COLL)
     objs = [o for o in (list(c.objects) if c else []) if _is_ours(o)]
     objs += [o for o in bpy.data.objects if _is_ours(o) and o.type in ('LIGHT', 'MESH') and o not in objs]
+    rc = bpy.data.collections.get(f"{TAG} Hero Receivers")
+    if rc is not None:
+        bpy.data.collections.remove(rc)
     gone = 0
     for o in objs:
         d = o.data
@@ -703,22 +745,464 @@ def _sun(name, colour, strength, az, el, angle, coll, shadow=True):
     return o
 
 
+# ---------------- practicals: real lights under the scene's own lamps ----------------
+def _mat_emission(mat):
+    """(strength, rgb) a material emits with, or None. Principled emission or an Emission shader."""
+    if mat is None or mat.node_tree is None:
+        return None
+    for n in mat.node_tree.nodes:
+        if n.name.startswith(TAG):
+            continue
+        if n.type == 'BSDF_PRINCIPLED':
+            st, col = _sock(n.inputs, "Emission Strength"), _sock(n.inputs, "Emission Color")
+        elif n.type == 'EMISSION':
+            st, col = _sock(n.inputs, "Strength"), _sock(n.inputs, "Color")
+        else:
+            continue
+        if st is None or col is None or (not st.is_linked and st.default_value <= 0):
+            continue
+        rgb = (1.0, 0.8, 0.55) if col.is_linked else tuple(col.default_value[:3])
+        lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+        if col.is_linked or lum > 0.05:
+            return (1.0 if st.is_linked else float(st.default_value), rgb)
+    return None
+
+
+def _all_emissive(o):
+    mats = [s.material for s in o.material_slots if s.material is not None]
+    return bool(mats) and all(_mat_emission(m) for m in mats)
+
+
+def _lamp_like(name):
+    n = name.lower()
+    return any(w in n for w in LAMP_WORDS) and not any(w in n for w in NOT_LAMP_WORDS)
+
+
+def _islands(o, face_mask):
+    """World-space islands of the masked faces (connected through the mesh's edges).
+    -> [(centre Vector, min z, size, n_faces)]."""
+    import numpy as np
+    me = o.data
+    nv, ne = len(me.vertices), len(me.edges)
+    lab = np.arange(nv)
+    if ne:
+        e = np.empty(ne * 2, np.int64)
+        me.edges.foreach_get("vertices", e)
+        e = e.reshape(-1, 2)
+        for _ in range(200):  # label propagation + pointer jumping: converges in a few passes for small parts
+            old = lab.copy()
+            m = np.minimum(lab[e[:, 0]], lab[e[:, 1]])
+            np.minimum.at(lab, e[:, 0], m)
+            np.minimum.at(lab, e[:, 1], m)
+            lab = lab[lab]
+            if (lab == old).all():
+                break
+    nf = len(me.polygons)
+    ls = np.empty(nf, np.int64)
+    me.polygons.foreach_get("loop_start", ls)
+    lt = np.empty(nf, np.int64)
+    me.polygons.foreach_get("loop_total", lt)
+    lv = np.empty(len(me.loops), np.int64)
+    me.loops.foreach_get("vertex_index", lv)
+    ctr = np.empty(nf * 3, np.float32)
+    me.polygons.foreach_get("center", ctr)
+    ctr = ctr.reshape(-1, 3)
+    co = np.empty(nv * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    fl = lab[lv[ls]]  # island of each face (from its first vertex)
+    out = []
+    mw = o.matrix_world
+    sel = np.nonzero(face_mask)[0]
+    if not len(sel):
+        return out
+    keys, inv = np.unique(fl[sel], return_inverse=True)
+    for k in range(len(keys)):
+        fs = sel[inv == k]
+        vs = np.unique(lv[np.concatenate([np.arange(ls[f], ls[f] + lt[f]) for f in fs[:64]])])
+        pts = [mw @ Vector(p) for p in co[vs]]
+        c = mw @ Vector(ctr[fs].mean(0))
+        zmin = min(p.z for p in pts)
+        size = max((p - c).length for p in pts) * 2
+        out.append((c, zmin, size, len(fs)))
+    return out
+
+
+def _find_lamps(m, skip):
+    """Every lamp head in the scene: emissive faces (or lamp-named objects), clustered into islands.
+    Street-level only (a beacon on a roof is not a street practical). -> [(centre, zmin, size, rgb)]."""
+    import numpy as np
+    found = []
+    top = m["ground_z"] + 20.0
+    for o in m["meshes"]:
+        if o in skip or o.name.startswith(("IA ", "ImagineArt cutout")):
+            continue
+        em = [_mat_emission(s.material) for s in o.material_slots]
+        named = _lamp_like(o.name)
+        if not any(em) and not named:
+            continue
+        me = o.data
+        nf = len(me.polygons)
+        if nf == 0 or nf > 300000 or len(me.vertices) > 400000:
+            continue
+        mi = np.zeros(nf, np.int64)
+        me.polygons.foreach_get("material_index", mi)
+        if any(em):
+            hot = np.array([bool(x) for x in em] or [False])
+            mask = hot[np.clip(mi, 0, len(hot) - 1)]
+        else:
+            mask = np.ones(nf, bool)  # a lamp-named mesh with no emission: the whole object is the lamp
+        if mask.sum() > 50000:
+            continue  # a glowing facade or sign wall, not lamp heads
+        rgb_of = {i: e[1] for i, e in enumerate(em) if e}
+        default_rgb = next(iter(rgb_of.values()), (1.0, 0.8, 0.55))
+        for c, zmin, size, _n in _islands(o, mask):
+            if zmin > top or size > 12.0 or zmin < m["ground_z"] + 0.8:
+                continue
+            found.append((c, zmin, size, default_rgb))
+    return found
+
+
+def _add_practicals(lamps, p_name, coll, m, hero_pts, cap, ik):
+    """A spot pointing down under each lamp head (the nearest `cap` to the camera / hero)."""
+    cal = CALIB[p_name]["lamps"]
+    sc = bpy.context.scene
+    cam = sc.camera
+    cpos = cam.matrix_world.translation if cam else Vector((0, 0, 0))
+    fwd = (cam.matrix_world.to_3x3() @ Vector((0, 0, -1))).normalized() if cam else Vector((0, 1, 0))
+    anchors = [cpos] + list(hero_pts)
+
+    def score(lp):
+        c = lp[0]
+        d = min((c - a).length for a in anchors)
+        ahead = (c - cpos).dot(fwd) > -5.0  # in front of (or just behind) the camera: its pool can be in frame
+        return d if ahead else d * 3.0
+
+    chosen = sorted(lamps, key=score)[:max(0, cap)]
+    colour, e_ground = cal
+    made = []
+    for i, (c, zmin, size, rgb) in enumerate(chosen):
+        h = max(1.0, zmin - m["ground_z"])
+        sat = max(rgb) - min(rgb)
+        col = rgb if sat > 0.6 else colour  # neon heads keep their colour, white / warm heads get sodium-warm
+        o = _light(f"Practical Lamp {i + 1:02d}", 'SPOT', col, e_ground * 4 * math.pi * h * h * ik, coll)
+        o.data.spot_size = math.radians(105)
+        o.data.spot_blend = 0.6
+        o.data.shadow_soft_size = max(0.05, min(0.4, size * 0.3))
+        if hasattr(o.data, "use_soft_falloff"):
+            o.data.use_soft_falloff = True
+        o.location = (c.x, c.y, zmin - 0.05)
+        o.rotation_euler = (0, 0, 0)  # a spot points down -Z
+        o["ia_look_ground"] = (c.x, c.y, m["ground_z"])
+        made.append(o)
+    return made
+
+
+# ---------------- hero: the brightest read in the frame ----------------
+def _hero_objects(args, notes):
+    """Hero objects (args.hero, else the shot target cine.py stored on the camera) -> (objects, point or None)."""
+    sc = bpy.context.scene
+    val = args.get("hero")
+    if val is False:
+        return [], None
+    if isinstance(val, str):
+        val = [val]
+    if val:
+        objs = [bpy.data.objects.get(n) for n in val]
+        miss = [n for n, o in zip(val, objs) if o is None]
+        if miss:
+            notes.append(f"hero: no object named {miss}")
+        return [o for o in objs if o is not None], None
+    cam = sc.camera
+    if cam is None:
+        return [], None
+    try:
+        t = json.loads(cam.get("ia_shot", "{}")).get("target")
+    except (TypeError, ValueError):
+        t = None
+    if isinstance(t, list) and t and all(isinstance(x, str) for x in t):
+        objs = [bpy.data.objects[n] for n in t if n in bpy.data.objects]
+        if objs:
+            return objs, None
+    if isinstance(t, list) and len(t) == 3 and all(isinstance(x, (int, float)) for x in t):
+        return [], Vector(t)
+    aim = bpy.data.objects.get(cam.name + " Aim")
+    if aim is not None:
+        return [], aim.matrix_world.translation.copy()
+    return [], None
+
+
+def _hero_box(objs, point):
+    pts = []
+
+    def walk(o):
+        if o.type == 'MESH' and not _is_ours(o):
+            pts.extend(_wbounds(o))
+        for ch in o.children:
+            walk(ch)
+    for o in objs:
+        walk(o)
+    if not pts:
+        if point is None:
+            return None
+        return point - Vector((1, 1, 0.75)), point + Vector((1, 1, 0.75))
+    return (Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts))),
+            Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts))))
+
+
+def _add_hero_lights(p_name, box, objs, coll, ik):
+    """A soft warm key from the camera side and a rim from behind, both spots sized to the hero (they do not
+    paint the road around it). Parented to the hero so they follow a driving car."""
+    cal = CALIB[p_name]["hero"]
+    if cal is None or box is None:
+        return []
+    kcol, ke, rcol, re = cal
+    lo, hi = box
+    c = (lo + hi) / 2
+    r = max(0.5, (hi - lo).length / 2)
+    cam = bpy.context.scene.camera
+    if cam is not None:
+        v = cam.matrix_world.translation - c
+        cam_az = math.degrees(math.atan2(v.y, v.x))
+    else:
+        cam_az = 0.0
+    # light linking: the hero lights light only the hero, so neither paints a pool on the road nor shows up
+    # as a big reflected highlight in a wet street
+    recv = None
+    if objs:
+        recv = bpy.data.collections.get(f"{TAG} Hero Receivers") or bpy.data.collections.new(f"{TAG} Hero Receivers")
+        for o in list(recv.objects):
+            recv.objects.unlink(o)
+        for o in objs:
+            for x in [o] + list(o.children_recursive):
+                if x.type in ('MESH', 'CURVE', 'SURFACE', 'META', 'FONT') and x.name not in recv.objects:
+                    recv.objects.link(x)
+    made = []
+    for nm, az, el, col, e in (("Hero Key", cam_az + 40, 32, kcol, ke), ("Hero Rim", cam_az + 165, 28, rcol, re)):
+        d = max(4.0, 3.0 * r)
+        dv = _dir(az, el)
+        o = _light(nm, 'SPOT', col, e * 4 * math.pi * d * d * ik, coll)
+        o.data.spot_size = min(math.radians(120), 2 * math.atan(1.3 * r / d))
+        o.data.spot_blend = 0.6
+        o.data.shadow_soft_size = max(0.3, 0.25 * d)
+        o.location = c + dv * d
+        _aim_from(o, dv)
+        if recv is not None and hasattr(o, "light_linking"):
+            o.light_linking.receiver_collection = recv
+        if objs:
+            bpy.context.view_layer.update()
+            mw = o.matrix_world.copy()
+            o.parent = objs[0]
+            o.matrix_world = mw
+        o["ia_look_base_energy"] = o.data.energy
+        made.append(o)
+    return made
+
+
+# ---------------- metering: a tiny EEVEE render sets the exposure ----------------
+def _meter_render(long_side=96, samples=4):
+    """Render the camera view tiny to a float EXR and return its scene-linear luminance (rows bottom->top)."""
+    import os
+    import tempfile
+    import numpy as np
+    sc = bpy.context.scene
+    r, ims, eev = sc.render, sc.render.image_settings, sc.eevee
+    saved = dict(engine=r.engine, x=r.resolution_x, y=r.resolution_y, pct=r.resolution_percentage, fp=r.filepath,
+                 fmt=ims.file_format, depth=ims.color_depth, mode=ims.color_mode, taa=eev.taa_render_samples,
+                 mb=r.use_motion_blur, comp=r.use_compositing, seq=r.use_sequencer, border=r.use_border)
+    rx, ry = r.resolution_x * r.pixel_aspect_x, r.resolution_y * r.pixel_aspect_y
+    w = long_side if rx >= ry else max(8, round(long_side * rx / ry))
+    h = max(8, round(long_side * ry / rx)) if rx >= ry else long_side
+    fd, path = tempfile.mkstemp(prefix="ia_look_meter_", suffix=".exr")
+    os.close(fd)
+    img = None
+    try:
+        r.engine = 'BLENDER_EEVEE'
+        r.resolution_x, r.resolution_y, r.resolution_percentage = w, h, 100
+        r.use_motion_blur = r.use_compositing = r.use_sequencer = r.use_border = False
+        ims.file_format = 'OPEN_EXR'
+        ims.color_mode = 'RGB'
+        ims.color_depth = '16'
+        eev.taa_render_samples = samples
+        r.filepath = path
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(path, check_existing=False)
+        a = np.empty(img.size[0] * img.size[1] * 4, np.float32)
+        img.pixels.foreach_get(a)
+        a = a.reshape(img.size[1], img.size[0], 4)
+        return 0.2126 * a[..., 0] + 0.7152 * a[..., 1] + 0.0722 * a[..., 2]
+    finally:
+        if img is not None:
+            bpy.data.images.remove(img)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        r.engine = saved["engine"]
+        r.resolution_x, r.resolution_y, r.resolution_percentage = saved["x"], saved["y"], saved["pct"]
+        r.filepath = saved["fp"]
+        ims.file_format = saved["fmt"]
+        ims.color_mode = saved["mode"]
+        try:
+            ims.color_depth = saved["depth"]
+        except TypeError:
+            pass
+        eev.taa_render_samples = saved["taa"]
+        r.use_motion_blur, r.use_compositing, r.use_sequencer, r.use_border = \
+            saved["mb"], saved["comp"], saved["seq"], saved["border"]
+
+
+def _to_screen(p):
+    from bpy_extras.object_utils import world_to_camera_view
+    sc = bpy.context.scene
+    v = world_to_camera_view(sc, sc.camera, Vector(p))
+    return v.x, v.y, v.z
+
+
+def _screen_box(box):
+    lo, hi = box
+    pts = [_to_screen((x, y, z)) for x in (lo.x, hi.x) for y in (lo.y, hi.y) for z in (lo.z, hi.z)]
+    pts = [p for p in pts if p[2] > 0]
+    if not pts:
+        return None
+    x0, x1 = max(0.0, min(p[0] for p in pts)), min(1.0, max(p[0] for p in pts))
+    y0, y1 = max(0.0, min(p[1] for p in pts)), min(1.0, max(p[1] for p in pts))
+    return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
+
+
+def _analyse(lum, hero_sb):
+    """Mid-tones (trimmed log-average), the hero's brightness and the brightest pool outside the hero."""
+    import numpy as np
+    h, w = lum.shape
+    v = np.sort(lum.ravel())
+    lo_v, hi_v = v[int(0.10 * (len(v) - 1))], v[int(0.97 * (len(v) - 1))]
+    sel = v[(v >= lo_v) & (v <= hi_v)]
+    mid = float(np.exp(np.log(np.maximum(sel, 1e-5)).mean())) if len(sel) else 1e-3
+    clip = max(1e-4, float(v[int(0.90 * (len(v) - 1))]) * 3.0)  # a lamp head seen directly is an emitter, not a pool
+    L = np.minimum(lum, clip)
+    k = max(3, w // 12)
+    pad = np.pad(L, k // 2, mode="edge")
+    cs = pad.cumsum(0).cumsum(1)
+    cs = np.pad(cs, ((1, 0), (1, 0)))
+    blur = (cs[k:k + h, k:k + w] - cs[:h, k:k + w] - cs[k:k + h, :w] + cs[:h, :w]) / (k * k)
+    out = dict(mid=mid, hero=None, pool=None, pool_xy=None, k=k, w=w)
+    mask = np.ones_like(L, bool)
+    if hero_sb is not None:
+        x0, y0, x1, y1 = hero_sb
+        ix0, ix1 = int(x0 * w), max(int(x0 * w) + 1, int(x1 * w))
+        iy0, iy1 = int(y0 * h), max(int(y0 * h) + 1, int(y1 * h))
+        cx0, cx1 = ix0 + (ix1 - ix0) // 5, ix1 - (ix1 - ix0) // 5  # inner 60%: the hero, not the road around it
+        cy0, cy1 = iy0 + (iy1 - iy0) // 5, iy1 - (iy1 - iy0) // 5
+        out["hero"] = float(L[cy0:max(cy1, cy0 + 1), cx0:max(cx1, cx0 + 1)].mean())
+        mx, my = max(1, (ix1 - ix0) // 10), max(1, (iy1 - iy0) // 10)
+        # the hero's own reflection in a wet street and its own lamps' pools sit just under it: not a rival pool
+        mask[max(0, iy0 - (iy1 - iy0)):iy1 + my, max(0, ix0 - mx):ix1 + mx] = False
+    if mask.any():
+        b = np.where(mask, blur, -1.0)
+        iy, ix = np.unravel_index(int(np.argmax(b)), b.shape)
+        out["pool"], out["pool_xy"] = float(b[iy, ix]), (float((ix + 0.5) / w), float((iy + 0.5) / h))
+    return out
+
+
+def _calibrate(p_name, box, practicals, hero_lights):
+    """Meter, keep the hero brighter than any look-light pool, then set exposure so mid-tones hit the target."""
+    sc = bpy.context.scene
+    target = CALIB[p_name]["mid"]
+    hero_sb = _screen_box(box) if box is not None else None
+    rep = {"hero_screen_box": [round(v, 2) for v in hero_sb] if hero_sb else None, "target_mid": target, "renders": 0, "dimmed_practicals": [], "hero_boost": 1.0}
+    for it in range(3):
+        a = _analyse(_meter_render(), hero_sb)
+        rep["renders"] += 1
+        # day: the sun is the key and a sunlit sky or facade may out-shine a dark car; balance only at night
+        night = CALIB[p_name]["lamps"] is not None
+        if not night or a["hero"] is None or a["pool"] is None or a["hero"] >= 1.1 * a["pool"] or it == 2:
+            break
+        changed = False
+        px, py = a["pool_xy"]
+        reach = 2.5 * a["k"] / a["w"]
+        for o in practicals:
+            g = o.get("ia_look_ground")
+            if g is None:
+                continue
+            sx, sy, sz = _to_screen(tuple(g))
+            if sz > 0 and abs(sx - px) < reach and abs(sy - py) < reach * 1.8:
+                f = max(0.2, min(0.8, a["hero"] / a["pool"] * 0.8))
+                o.data.energy *= f
+                rep["dimmed_practicals"].append(o.name)
+                changed = True
+        # a pool our practicals made: dimmed above, and the hero may go up to 4x. A brighter spot no look light made
+        # (an emissive surface or its reflection in a wet street) only gets the hero up to 2x: it is the scene's own
+        cap = 4.0 if changed else 2.0
+        if not changed:
+            rep["rival_not_ours_xy"] = [round(px, 2), round(py, 2)]
+        if hero_lights and rep["hero_boost"] < cap:
+            f = min(cap / rep["hero_boost"], max(1.25, 1.3 * a["pool"] / max(a["hero"], 1e-5)))
+            for o in hero_lights:
+                o.data.energy *= f
+            rep["hero_boost"] = round(rep["hero_boost"] * f, 2)
+            changed = True
+        if not changed:
+            break
+    rep["dimmed_practicals"] = sorted(set(rep["dimmed_practicals"]))
+    exposure = max(-4.0, min(6.0, math.log2(target / max(a["mid"], 1e-6))))
+    rep.update(mid_linear=round(a["mid"], 5), exposure=round(exposure, 2))
+    if a["hero"] is not None:
+        rep["hero_lum"] = round(a["hero"], 5)
+    if a["pool"] is not None:
+        rep["brightest_pool"] = round(a["pool"], 5)
+        rep["brightest_pool_xy"] = [round(a["pool_xy"][0], 2), round(a["pool_xy"][1], 2)]  # 0..1, from bottom-left
+        if a["hero"] is not None:
+            rep["hero_vs_pool"] = round(a["hero"] / max(a["pool"], 1e-6), 2)
+    return exposure, rep
+
+
+# ---------------- grounding (EEVEE 5.x) ----------------
+def _grounding(eev):
+    """Contact darkening where things meet the ground: screen-space ray tracing + horizon-scan fast GI (its AO
+    term is what grounds a car's tyres and a person's feet), and soft shadows with a few rays."""
+    done = {}
+    for attr, val in (("use_raytracing", True), ("ray_tracing_method", 'SCREEN'), ("use_fast_gi", True),
+                      ("fast_gi_method", 'GLOBAL_ILLUMINATION'), ("use_shadows", True)):
+        if hasattr(eev, attr):
+            try:
+                setattr(eev, attr, val)
+                done[attr] = val
+            except (TypeError, AttributeError):
+                pass
+    if hasattr(eev, "fast_gi_distance") and eev.fast_gi_distance < 1.5:
+        eev.fast_gi_distance = 3.0  # metres the horizon scan looks for occluders: car-to-road scale
+        done["fast_gi_distance"] = 3.0
+    if hasattr(eev, "shadow_ray_count") and eev.shadow_ray_count < 2:
+        eev.shadow_ray_count = 2
+    if hasattr(eev, "shadow_step_count") and eev.shadow_step_count < 8:
+        eev.shadow_step_count = 8
+    return done
+
+
 # ---------------- commands ----------------
 def look_list(args):
     return {
         "presets": {k: v["desc"] for k, v in PRESETS.items()},
         "args": {
             "preset": "one of the presets",
-            "intensity": "0..2 (default 1): strength of the look (tint, fog, wet, windows, rim)",
+            "intensity": "0..2 (default 1): strength of the look (colour tint, contrast, light strength, wet, windows); "
+                         "does not change fog",
+            "haze": "0..2 (default 1): fog / mist thickness only (0 = no fog)",
             "fog": "true | false | density per metre (default: the preset's haze, scaled to the scene's size)",
             "wet": "true | false | [object names] (default: large flat ground meshes on rainy/night presets)",
             "windows": "true | false | [object names] (default: tall textured meshes on night presets)",
             "windows_threshold": "0..1 brightness above which the texture glows (default 0.62)",
-            "exposure": "stops (default per preset)",
+            "exposure": "stops; overrides the automatic exposure",
+            "auto_exposure": "true (default): a tiny EEVEE metering render sets exposure so the mid-tones land in "
+                             "the preset's range (night darker but readable); false = the preset's fixed exposure",
+            "hero": "object name(s) to keep the brightest read: a soft key + rim aimed at it (default: the camera's "
+                    "shot target from blender_live_shot); false = none",
+            "lamps": "night presets: true (default) adds a real light under each emissive lamp head near the camera / "
+                     "hero (cap 24); a number sets the cap; false = none. Day presets: none",
             "keep_world": "keep the scene's ia.sky environment and tune it (default true when there is one)",
             "sun_azimuth / sun_elevation": "degrees, world space (default: from the sky image, else camera-relative)",
             "world_rotation": "degrees: spin the environment (the sun lamp follows a detected sun)",
-            "practicals": "neon_night: number of coloured street-level lights (0-8, default 0)",
+            "practicals": "neon_night: number of extra coloured street-level lights (0-8, default 0)",
             "dof": "false turns camera depth of field off; true focuses on the subject at f/2.8",
         },
     }
@@ -730,13 +1214,14 @@ def look_apply(args):
         raise ValueError(f"preset must be one of {list(PRESETS)}")
     p = PRESETS[name]
     intensity = max(0.0, min(2.0, float(args.get("intensity", 1.0))))
+    haze = max(0.0, min(2.0, float(args.get("haze", 1.0))))
     sc = bpy.context.scene
     m = _measure()
     centre = (m["lo"] + m["hi"]) / 2
     radius = max(3.0, (m["hi"] - m["lo"]).length / 2)
     yaw = _camera_yaw(centre)
     notes = []
-    changed = {"preset": name, "intensity": intensity}
+    changed = {"preset": name, "intensity": intensity, "haze": haze}
 
     # ---- undo what an earlier apply made (materials, then lights) ----
     for mat in bpy.data.materials:
@@ -791,7 +1276,7 @@ def look_apply(args):
     elif isinstance(fog_arg, (int, float)) and not isinstance(fog_arg, bool):
         dens = float(fog_arg)
     else:
-        dens = (base_d or (0.0008 if fog_arg is True else 0.0)) * scale * intensity
+        dens = (base_d or (0.0008 if fog_arg is True else 0.0)) * scale * haze
     fog = _fog(w, dens, fcol, aniso, m, coll)
     changed["fog"] = {"object": fog.name, "density": round(dens, 5), "visibility_m": round(3.0 / dens, 1)} if fog else None
     eev = getattr(sc, "eevee", None)
@@ -844,6 +1329,31 @@ def look_apply(args):
                 o.location = centre + right * side * step * 0.6 + fwd * (i // 2 - 0.5) * step
                 o.location.z = m["ground_z"] + 3.0
                 made.append(o.name)
+    # practicals: the scene's own lamp heads light the street (night presets)
+    hero_objs, hero_pt = _hero_objects(args, notes)
+    box = _hero_box(hero_objs, hero_pt)
+    skip = set()
+    for o in hero_objs:
+        skip.add(o)
+        skip.update(o.children_recursive)
+    lamps_arg = args.get("lamps")
+    practicals = []
+    if CALIB[name]["lamps"] is not None and lamps_arg is not False:
+        cap = 24 if lamps_arg in (None, True) else max(0, min(64, int(lamps_arg)))
+        found = _find_lamps(m, skip)
+        hero_c = [(box[0] + box[1]) / 2] if box else []
+        practicals = _add_practicals(found, name, coll, m, hero_c, cap, ik)
+        made += [o.name for o in practicals]
+        changed["lamps"] = {"found": len(found), "lit": len(practicals)}
+    elif lamps_arg and CALIB[name]["lamps"] is None:
+        notes.append("lamps: a night-preset option (blue_hour, neon_night, noir): none on a day preset")
+    # hero key + rim
+    hero_lights = _add_hero_lights(name, box, hero_objs, coll, ik) if box is not None else []
+    made += [o.name for o in hero_lights]
+    if box is not None:
+        changed["hero"] = {"objects": [o.name for o in hero_objs] or None,
+                           "point": [round(x, 2) for x in hero_pt] if hero_pt is not None else None,
+                           "lights": [o.name for o in hero_lights]}
     changed["lights"] = made
     changed["replaced"] = removed
     others = [o.name for o in sc.objects if o.type == 'LIGHT' and not _is_ours(o) and not o.hide_render]
@@ -892,9 +1402,23 @@ def look_apply(args):
     except TypeError:
         vs.look = 'None'
         notes.append(f"look {p['look']!r} not available here")
-    vs.exposure = float(args.get("exposure", p["exposure"]))
     vs.gamma = 1.0
-    changed["colour"] = {"view": vs.view_transform, "look": vs.look, "exposure": vs.exposure}
+    if eev is not None:
+        changed["grounding"] = _grounding(eev)
+    auto = args.get("auto_exposure", True) and args.get("exposure") is None and sc.camera is not None
+    if auto:
+        try:
+            exp, meter = _calibrate(name, box, practicals, hero_lights)
+            changed["meter"] = meter
+        except Exception as ex:  # a failed metering render must not lose the look
+            exp = p["exposure"]
+            notes.append(f"auto exposure failed ({ex}); preset exposure used")
+    else:
+        exp = float(args.get("exposure", p["exposure"]))
+    vs.exposure = exp
+    changed["colour"] = {"view": vs.view_transform, "look": vs.look, "exposure": round(vs.exposure, 2),
+                         "exposure_source": "metered" if auto and "meter" in changed else
+                         ("args" if args.get("exposure") is not None else "preset")}
 
     # ---- camera depth of field ----
     dof = args.get("dof")

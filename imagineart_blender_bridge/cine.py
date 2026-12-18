@@ -255,6 +255,13 @@ def _aim_empty(cam):
     return e
 
 
+def _set_euler(o, e):
+    """Set a rotation as Euler, switching QUATERNION / AXIS_ANGLE objects (glTF imports) to XYZ first."""
+    if o.rotation_mode in {'QUATERNION', 'AXIS_ANGLE'}:
+        o.rotation_mode = 'XYZ'
+    o.rotation_euler = e.to_matrix().to_euler(o.rotation_mode)
+
+
 def _set_world(o, p):
     if o.parent:
         o.location = (o.parent.matrix_world @ o.matrix_parent_inverse).inverted() @ p
@@ -262,10 +269,85 @@ def _set_world(o, p):
         o.location = p
 
 
+def _keep_items(keep):
+    """keep: name | [x,y,z] | [names and/or points] -> [(label, objects, point)]."""
+    if keep is None or keep == []:
+        return []
+    is_pt = lambda v: isinstance(v, (list, tuple)) and len(v) == 3 and all(isinstance(x, (int, float)) for x in v)  # noqa
+    if isinstance(keep, str) or is_pt(keep):
+        keep = [keep]
+    out = []
+    for k in keep:
+        if isinstance(k, str):
+            out.append((_obj(k).name, [_obj(k)], None))
+        elif is_pt(k):
+            out.append((str(_r(k, 1)), [], Vector([float(x) for x in k])))
+        else:
+            raise ValueError("keep must be object names and/or [x, y, z] points")
+    return out
+
+
+def _grid(lo, hi, n=3):
+    st = [i / (n - 1) for i in range(n)]
+    return [Vector((lo.x + (hi.x - lo.x) * a, lo.y + (hi.y - lo.y) * b, lo.z + (hi.z - lo.z) * c))
+            for a in st for b in st for c in st]
+
+
+def _overlap(pts, pos, aim, th, tv):
+    """Fraction of the frame covered by the projected bbox of the points in front of the camera (0 if none)."""
+    f = aim - pos
+    if f.length < 1e-6:
+        return 0.0
+    f.normalize()
+    rt = f.cross(Z)
+    rt = Vector((1, 0, 0)) if rt.length < 1e-6 else rt.normalized()
+    up = rt.cross(f)
+    xs, ys = [], []
+    for p in pts:
+        v = p - pos
+        z = v.dot(f)
+        if z > 0.05:
+            xs.append(v.dot(rt) / (z * th))
+            ys.append(v.dot(up) / (z * tv))
+    if not xs:
+        return 0.0
+    w = min(max(xs), 1) - max(min(xs), -1)
+    h = min(max(ys), 1) - max(min(ys), -1)
+    return max(0.0, w) * max(0.0, h) / 4
+
+
+def _first_hit(sc, dg, org, end, skip):
+    """Distance and name of the first surface from org toward end that is not in skip, or None."""
+    dvec = end - org
+    dist = dvec.length
+    if dist < 1e-6:
+        return None
+    dvec.normalize()
+    o, gone = org.copy(), 0.0
+    for _ in range(60):
+        ok, loc, _n, _i, hit, _m = sc.ray_cast(dg, o, dvec, distance=dist - gone)
+        if not ok:
+            return None
+        gone = (loc - org).length
+        if hit is not None and hit.name not in skip:
+            return gone, hit.name
+        o = loc + dvec * 0.02
+        gone += 0.02
+        if gone >= dist:
+            return None
+    return None
+
+
+KEEP_AZ = (0, 10, -10, 20, -20, 30, -30, 45, -45, 60, -60, 75, -75, 90, -90, 120, -120, 150, -150, 180)
+KEEP_LENS = (1.0, 0.72, 0.5)
+KEEP_MIN = 0.004   # a keep object counts as in frame when its box covers at least 0.4% of the frame
+
+
 def shot(args):
     """args: {rig, target, camera?, start?, duration_s?: 6, fps?, lens?, distance?, height?, side?: azimuth deg
     (0 = from -Y, 90 = from +X; default 35), fill?: 0.45, aspect?, handheld?: 0..1, ease?: true, dof?: false,
-    along?: [x,y,z], degrees?: orbit arc (90)}"""
+    along?: [x,y,z], degrees?: orbit arc (90), keep?: name | [x,y,z] | [names/points] that must stay (at least
+    partly) in frame with the target at the start and end keys: side, height and lens are searched for it}"""
     sc = bpy.context.scene
     rig = str(args.get("rig", "static")).lower().replace("-", "_").replace(" ", "_")
     if rig not in RIGS:
@@ -273,6 +355,7 @@ def shot(args):
         raise ValueError(f"unknown rig {rig!r}" + (f" (did you mean {near}?)" if near else "") +
                          f"; rigs: {', '.join(RIGS)}")
     objs, point = _target(args.get("target"))
+    keeps = _keep_items(args.get("keep"))
     if args.get("aspect"):
         if args["aspect"] not in ASPECTS:
             raise ValueError(f"aspect must be one of {', '.join(ASPECTS)}")
@@ -312,11 +395,26 @@ def shot(args):
 
     moving = _moving(objs)
     frame0 = sc.frame_current
+    boxes, kboxes = {}, {}
 
     def box_at(f):
-        if moving:
-            sc.frame_set(f)
-        return _target_box(objs, point)
+        if not moving:
+            f = None
+        if f not in boxes:
+            if f is not None:
+                sc.frame_set(f)
+            boxes[f] = _target_box(objs, point)
+        return boxes[f]
+
+    def keep_pts(i, f):
+        label, kobjs, kpt = keeps[i]
+        kf = f if _moving(kobjs) else None
+        if (i, kf) not in kboxes:
+            if kf is not None:
+                sc.frame_set(kf)
+            lo, hi = (kpt - Vector((0.05,) * 3), kpt + Vector((0.05,) * 3)) if kpt is not None else _corners(kobjs)
+            kboxes[(i, kf)] = _grid(lo, hi)
+        return kboxes[(i, kf)]
 
     lo0, hi0 = box_at(start)
     lo1, hi1 = box_at(end) if moving else (lo0, hi0)
@@ -336,12 +434,16 @@ def shot(args):
         side = 35.0
 
     n_keys = 2 if rig == "static" else max(3, min(25, n_frames // 6 + 1))
-    lenses, dists, fills_target = [], [], []
-    for k in range(n_keys):
-        t = k / (n_keys - 1)
+
+    def plan_key(t, daz=0.0, lm=1.0, low=False):
+        """Camera pose for the key at progress t (0..1), with the keep search's side/lens/height changes."""
         f = start + round(t * (n_frames - 1))
         s = _ease(t) if ease else t
-        p = _rig(rig, s, side, lens_arg, args)
+        p = _rig(rig, s, side + daz, lens_arg, args)
+        if lm != 1.0:
+            p["lens"] = max(16.0, p["lens"] * lm)
+        if low and p["el"] is not None:
+            p["el"] = min(p["el"], 1.5)
         lo, hi = box_at(f)
         pts = _box(lo, hi)
         size = hi - lo
@@ -382,19 +484,66 @@ def shot(args):
             pos_of = lambda dd, b=base_of, k=tr: b(dd) + along * (k * dd)  # noqa: E731
             d = dist_arg / p["fm"] if dist_arg else _solve(pts, aim_of, pos_of, th, tv, f_fill)
             pos = pos_of(d)
-        aim_pt = aim_of(d)
-        _set_world(cam, pos)
-        aim.location = aim_pt
-        cd.lens = p["lens"]
-        cam.keyframe_insert("location", frame=f)
-        aim.keyframe_insert("location", frame=f)
-        lenses.append(p["lens"])
-        dists.append(d)
-        fills_target.append(f_fill)
+        return dict(f=f, pos=pos, aim=aim_of(d), lens=p["lens"], d=d, fill=f_fill, th=th, tv=tv)
+
+    # keep: search side / lens / height (cheapest change first) until every keep object is in frame at both ends
+    choice, keep_rep = (0.0, 1.0, False), None
+    if keeps:
+        dg = bpy.context.evaluated_depsgraph_get()
+        tnames = {d.name for o in objs for d in _descendants(o)}
+        cands = sorted(((abs(daz) / 30 + (1 - lm) * 1.5 + (0.4 if low else 0), daz, lm, low)
+                        for daz in KEEP_AZ for lm in KEEP_LENS for low in (False, True)))
+        ok_list, best = [], None
+        for cost, daz, lm, low in cands:
+            ks = (plan_key(0.0, daz, lm, low), plan_key(1.0, daz, lm, low))
+            ov = min(_overlap(keep_pts(i, k["f"]), k["pos"], k["aim"], k["th"], k["tv"])
+                     for i in range(len(keeps)) for k in ks)
+            if best is None or ov > best[0] + 1e-9:
+                best = (ov, (daz, lm, low))
+            if ov >= KEEP_MIN:   # well framed beats cheapest: up to 15% of the frame is worth 3 "cost" points
+                ok_list.append((20 * min(ov, 0.15) - cost, cost, daz, lm, low, ks))
+        ok_list.sort(key=lambda t: -t[0])
+        pick, pick_val, pick_vis = None, None, None
+        for val, cost, daz, lm, low, ks in ok_list[:8]:   # then how much of the keep buildings leave visible
+            seen = tot = 0
+            for i in range(len(keeps)):
+                kn = {d.name for o in keeps[i][1] for d in _descendants(o)}
+                for k in ks:
+                    for p in keep_pts(i, k["f"])[::3]:
+                        pr = _project([p], k["pos"], k["aim"], k["th"], k["tv"])
+                        if pr is None or abs(pr[0][0]) > 1 or abs(pr[1][0]) > 1:
+                            continue
+                        tot += 1
+                        h = _first_hit(sc, dg, k["pos"], p, tnames | {cam.name})
+                        seen += h is None or h[1] in kn
+            vis = seen / tot if tot else 0.0
+            v = val + 3 * vis
+            if pick is None or v > pick_val:
+                pick, pick_val, pick_vis = (daz, lm, low), v, vis
+        choice = pick or best[1]
+        keep_rep = {"objects": [k[0] for k in keeps], "side_change_deg": choice[0], "lens_x": choice[1],
+                    "lowered": choice[2], "tried": len(cands),
+                    "unblocked": None if pick_vis is None else round(pick_vis, 2)}
+
+    lenses, dists, fills_target = [], [], []
+    for k in range(n_keys):
+        kp = plan_key(k / (n_keys - 1), *choice)
+        _set_world(cam, kp["pos"])
+        aim.location = kp["aim"]
+        cd.lens = kp["lens"]
+        cam.keyframe_insert("location", frame=kp["f"])
+        aim.keyframe_insert("location", frame=kp["f"])
+        lenses.append(kp["lens"])
+        dists.append(kp["d"])
+        fills_target.append(kp["fill"])
         if rig == "dolly_zoom":
-            cd.keyframe_insert("lens", frame=f)
+            cd.keyframe_insert("lens", frame=kp["f"])
     cd.clip_start = min(cd.clip_start, 0.05)
-    cd.clip_end = max(cd.clip_end, max(dists) * 30)
+    far = max(dists) * 30
+    if keeps:
+        far = max(far, max((p - cam.location).length for i in range(len(keeps))
+                           for p in keep_pts(i, start)) * 1.2)
+    cd.clip_end = max(cd.clip_end, far)
 
     interp = 'BEZIER' if ease or rig != "static" else 'LINEAR'
     for idb in (cam, aim, cd):
@@ -417,22 +566,39 @@ def shot(args):
         cd.dof.focus_object = aim
         cd.dof.aperture_fstop = _fstop(min(lenses))
     cam["ia_shot"] = json.dumps({"rig": rig, "target": [o.name for o in objs] if objs else list(point),
-                                 "start": start, "end": end})
+                                 "start": start, "end": end, "keep": [k[0] for k in keeps]})
 
     # measure what the camera actually frames at the first and last frame
-    measured = []
+    measured, kin = [], {k[0]: [] for k in keeps}
     for f in (start, end):
         sc.frame_set(f)
         lo, hi = _target_box(objs, point)
         vs = [world_to_camera_view(sc, cam, p) for p in _box(lo, hi)]
         measured.append(round(max(v.y for v in vs) - min(v.y for v in vs), 3))
+        for i, (label, kobjs, kpt) in enumerate(keeps):
+            klo, khi = (kpt - Vector((0.05,) * 3), kpt + Vector((0.05,) * 3)) if kpt is not None else \
+                _corners(kobjs)
+            vv = [world_to_camera_view(sc, cam, p) for p in _grid(klo, khi)]
+            vv = [v for v in vv if v.z > cd.clip_start]
+            cov = 0.0
+            if vv:
+                w = min(max(v.x for v in vv), 1) - max(min(v.x for v in vv), 0)
+                h = min(max(v.y for v in vv), 1) - max(min(v.y for v in vv), 0)
+                cov = max(0.0, w) * max(0.0, h)
+            kin[label].append(round(cov, 3))
     sc.frame_set(frame0)
-    return {"camera": cam.name, "aim": aim.name, "rig": rig, "frames": [start, end], "fps": fps,
-            "keys": n_keys, "lens": [round(lenses[0], 1), round(lenses[-1], 1)],
-            "distance": [round(dists[0], 2), round(dists[-1], 2)],
-            "fill": {"target": [round(fills_target[0], 3), round(fills_target[-1], 3)], "measured": measured},
-            "resolution": [sc.render.resolution_x, sc.render.resolution_y], "handheld": handheld,
-            "dof": dof, "moving_target": moving}
+    res = {"camera": cam.name, "aim": aim.name, "rig": rig, "frames": [start, end], "fps": fps,
+           "keys": n_keys, "lens": [round(lenses[0], 1), round(lenses[-1], 1)],
+           "distance": [round(dists[0], 2), round(dists[-1], 2)],
+           "fill": {"target": [round(fills_target[0], 3), round(fills_target[-1], 3)], "measured": measured},
+           "resolution": [sc.render.resolution_x, sc.render.resolution_y], "handheld": handheld,
+           "dof": dof, "moving_target": moving}
+    if keep_rep is not None:
+        keep_rep["in_frame"] = kin   # fraction of the frame each keep object covers at [start, end]
+        keep_rep["satisfied"] = all(v >= KEEP_MIN for vals in kin.values() for v in vals)
+        keep_rep["side_deg"] = round(side + choice[0], 1)
+        res["keep"] = keep_rep
+    return res
 
 
 # ---------------- frame_check ----------------
@@ -471,12 +637,21 @@ def _shot_targets(cam):
 
 def frame_check(args):
     """args: {camera?, objects?: [names], frames?: [..] | {samples: n} (5), min_pct?: 0.5, heroes?: [names]
-    (default: the shot target), hero_min_pct?: 8}. Subjects (objects passed, heroes, "ImagineArt cutout*", "Car*")
-    are checked for off-frame, cut off, too small, hidden; every visible mesh in frame for floating/buried."""
+    (default: the shot target), hero_min_pct?: 8, mode?: "strict" | "shot" (default: shot for a subject that moves
+    or when the camera moves, else strict), min_seen?: 0.25, hero_seen?: 0.9}. Subjects (objects passed, heroes,
+    "ImagineArt cutout*", "Car*") are checked for off-frame, cut off, too small, hidden; every visible mesh in frame
+    for floating/buried. strict: every sampled frame must pass. shot: a subject may pass through the frame; it is
+    flagged only when seen (in frame and not hidden) in < min_seen of the frames (heroes: < hero_seen), and size
+    problems count only on frames where it is in frame. `seen` lists the fraction for every subject."""
     sc = bpy.context.scene
     cam = _camera(args.get("camera"))
+    mode = str(args.get("mode") or "auto").lower()
+    if mode not in ("auto", "strict", "shot"):
+        raise ValueError("mode must be strict, shot, or left out (auto)")
     min_pct = float(args.get("min_pct", 0.5))
     hero_min = float(args.get("hero_min_pct", 8.0))
+    min_seen = float(args.get("min_seen", 0.25))
+    hero_seen = float(args.get("hero_seen", 0.9))
     heroes = [_obj(n).name for n in (args.get("heroes") or [])] or \
         [n for n in _shot_targets(cam) if n in bpy.data.objects]
     if args.get("objects"):
@@ -491,6 +666,9 @@ def frame_check(args):
     frames = _frames_arg(args.get("frames"), sc)
     frame0 = sc.frame_current
     found = {}
+    ev = {o.name: [] for o in subjects}          # per-frame subject problems, judged per mode after the loop
+    st = {o.name: {"in": 0, "seen": 0, "cent": [], "miss": []} for o in subjects}
+    track = []
 
     def note(o, kind, f, value, fix):
         k = (o.name, kind)
@@ -510,6 +688,7 @@ def frame_check(args):
             cpos = mw.translation.copy()
             fwd = (mw.to_3x3() @ Vector((0, 0, -1))).normalized()
             right = (mw.to_3x3() @ Vector((1, 0, 0))).normalized()
+            track.append((cpos, fwd, cam.data.lens))
             clip = cam.data.clip_start
             for o in subjects + others:
                 is_subject = o in subjects
@@ -518,7 +697,13 @@ def frame_check(args):
                 except ValueError:
                     continue
                 selfnames = {d.name for d in _descendants(o)}
+                root = o
+                while root.parent is not None:
+                    root = root.parent
+                family = {d.name for d in _descendants(root)}
                 centre = (lo + hi) / 2
+                if is_subject:
+                    st[o.name]["cent"].append(centre)
                 vs = [world_to_camera_view(sc, cam, p) for p in _box(lo, hi)]
                 front = [v for v in vs if v.z > clip]
                 if not front:
@@ -535,26 +720,29 @@ def frame_check(args):
                     goal = cpos + fwd * max(depth, 2.0)
                     mv = goal - centre
                     mv.z = 0
-                    note(o, "off_frame", f, 1.0,
-                         f"move {o.name} {mv.length:.1f} m to {_r(goal.to_2d(), 2)} (frame centre at its depth), "
-                         f"or aim the camera at it")
+                    st[o.name]["miss"].append(f)
+                    ev[o.name].append(("off_frame", f, 1.0,
+                                       f"move {o.name} {mv.length:.1f} m to {_r(goal.to_2d(), 2)} (frame centre at "
+                                       f"its depth), or aim the camera at it"))
                     continue
                 if not in_frame:
                     continue
                 if is_subject:
+                    st[o.name]["in"] += 1
                     if cut:
                         edges = [n for n, c in (("left", x0 < -0.002), ("right", x1 > 1.002),
                                                 ("bottom", y0 < -0.002), ("top", y1 > 1.002)) if c]
-                        note(o, "cut_off", f, round(pct, 2),
-                             f"{o.name} runs off the {'/'.join(edges) or 'near'} edge: move it inward or pull the "
-                             f"camera back (lower shot fill)")
+                        ev[o.name].append(("cut_off", f, round(pct, 2),
+                                           f"{o.name} runs off the {'/'.join(edges) or 'near'} edge: move it inward "
+                                           f"or pull the camera back (lower shot fill)"))
                     need = hero_min if o.name in heroes else min_pct
                     if pct < need:
                         k = math.sqrt(need / max(pct, 1e-3))
                         mv = depth - depth / k
-                        note(o, "hero_too_small" if o.name in heroes else "too_small", f, round(need - pct, 2),
-                             f"{o.name} fills {pct:.1f}% (needs {need:g}%): move it {mv:.1f} m toward the camera "
-                             f"or raise shot fill")
+                        ev[o.name].append(("hero_too_small" if o.name in heroes else "too_small", f,
+                                           round(need - pct, 2),
+                                           f"{o.name} fills {pct:.1f}% (needs {need:g}%): move it {mv:.1f} m toward "
+                                           f"the camera or raise shot fill"))
                     # occlusion: 9 points (centre + bbox corners pulled 30% in), visible in frame
                     pts = [centre] + [centre + (p - centre) * 0.7 for p in _box(lo, hi)]
                     seen, hidden, by = 0, 0, {}
@@ -572,6 +760,7 @@ def frame_check(args):
                     frac = hidden / seen if seen else 0.0
                     limit = 0.3 if o.name in heroes else 0.5
                     if frac >= limit:
+                        st[o.name]["miss"].append(f)
                         occ = max(by, key=by.get)
                         olo, ohi = _corners([bpy.data.objects[occ]])
                         ors = [p.dot(right) for p in _box(olo, ohi)]
@@ -581,10 +770,12 @@ def frame_check(args):
                             side, mv = "right", max(ors) - min(srs) + 0.2
                         else:
                             side, mv = "left", max(srs) - min(ors) + 0.2
-                        note(o, "hidden", f, round(frac, 2),
-                             f"{o.name} is {frac:.0%} hidden behind {occ}: move it {mv:.1f} m to the camera's "
-                             f"{side}, or in front of {occ}")
-                g = _ground_below(o, lo, hi, dg, sc, selfnames)
+                        ev[o.name].append(("hidden", f, round(frac, 2),
+                                           f"{o.name} is {frac:.0%} hidden behind {occ}: move it {mv:.1f} m to the "
+                                           f"camera's {side}, or in front of {occ}"))
+                    else:
+                        st[o.name]["seen"] += 1
+                g = _ground_below(o, lo, hi, dg, sc, family)
                 if g is not None:
                     gap = lo.z - g
                     if gap > 0.05:
@@ -595,10 +786,418 @@ def frame_check(args):
                              f"raise {o.name} {-gap:.2f} m to the ground (bottom at z={g:.2f})")
     finally:
         sc.frame_set(frame0)
+
+    c0 = track[0] if track else None
+    cam_moves = any((p - c0[0]).length > 0.05 or fw.angle(c0[1], 0) > 0.005 or abs(ln - c0[2]) > 0.01
+                    for p, fw, ln in track)
+    seen_rep, shot_names = {}, []
+    nf = max(1, len(frames))
+    for o in subjects:
+        s, is_hero = st[o.name], o.name in heroes
+        moves = any((c - s["cent"][0]).length > 0.25 for c in s["cent"])
+        m = mode if mode != "auto" else ("shot" if cam_moves or moves else "strict")
+        frac = s["seen"] / nf
+        seen_rep[o.name] = round(frac, 2)
+        evs = ev[o.name]
+        if m == "strict":
+            for e in evs:
+                note(o, *e)
+            continue
+        shot_names.append(o.name)
+        need = hero_seen if is_hero else min_seen
+        if frac < need - 1e-9:
+            offs = [e for e in evs if e[0] == "off_frame"]
+            hids = [e for e in evs if e[0] == "hidden"]
+            why = hids[len(hids) // 2][3] if len(hids) > len(offs) else (offs[len(offs) // 2][3] if offs else "")
+            kind = "hero_not_seen" if is_hero else "rarely_seen"
+            found[(o.name, kind)] = {
+                "object": o.name, "problem": kind, "frames": s["miss"], "value": round(need - frac, 2),
+                "fix": f"{o.name} is in view {frac:.0%} of the shot (needs {need:.0%}): " +
+                       (why or "move it into the camera's path") + "; or run place_in_view"}
+        for kind in ("cut_off", "too_small", "hero_too_small"):
+            es = [e for e in evs if e[0] == kind]
+            # heroes must hold size on every in-frame frame; a passer-by is cut off as it enters and leaves, so it
+            # is flagged only when it is never shown whole (or never big enough) while in frame
+            if es and (is_hero or len(es) >= max(1, s["in"])):
+                for e in es:
+                    note(o, *e)
     rows = sorted(found.values(), key=lambda r: (r["object"], r["problem"]))
-    return {"pass": not rows, "camera": cam.name, "frames": frames, "checked": len(subjects) + len(others),
-            "subjects": [o.name for o in subjects][:50], "heroes": heroes, "problems": rows,
-            "fixes": [r["fix"] for r in rows]}
+    res = {"pass": not rows, "camera": cam.name, "frames": frames, "checked": len(subjects) + len(others),
+           "subjects": [o.name for o in subjects][:50], "heroes": heroes, "mode": mode, "camera_moves": cam_moves,
+           "seen": dict(list(seen_rep.items())[:50]), "problems": rows, "fixes": [r["fix"] for r in rows]}
+    if shot_names and mode == "auto" and len(shot_names) < len(subjects):
+        res["shot_mode"] = shot_names[:50]
+    return res
+
+
+# ---------------- place_in_view ----------------
+TRACKERS = {'LOCKED_TRACK', 'TRACK_TO', 'DAMPED_TRACK'}
+MOTION_REST = "ia_motion_rest"   # motion.py's stored rest pose (local location)
+
+
+def _loc_fcurves(o):
+    return {fc.array_index: fc for fc in _fcurves(o) if fc.data_path == "location"}
+
+
+def _shift(o, delta):
+    """Move an object by a world-space delta; an animated one has its whole location path moved."""
+    dl = delta.copy()
+    if o.parent:
+        dl = (o.parent.matrix_world @ o.matrix_parent_inverse).to_3x3().inverted() @ delta
+    fcs = _loc_fcurves(o)
+    for i in range(3):
+        fc = fcs.get(i)
+        if fc is None:
+            o.location[i] += dl[i]
+            continue
+        for kp in fc.keyframe_points:
+            kp.co[1] += dl[i]
+            kp.handle_left[1] += dl[i]
+            kp.handle_right[1] += dl[i]
+        fc.update()
+    rest = o.get(MOTION_REST)
+    if rest:  # keep motion.py's rest pose in step so a later walk re-run starts from here
+        r = rest.to_dict() if hasattr(rest, "to_dict") else dict(rest)
+        r["loc"] = [float(r["loc"][i]) + dl[i] for i in range(3)]
+        o[MOTION_REST] = r
+    return bool(fcs)
+
+
+class _Proj:
+    """Fast world -> camera-view (0..1, depth) for the camera at the current frame (perspective)."""
+
+    def __init__(self, sc, cam):
+        self.m = cam.matrix_world.normalized().inverted()
+        fr = cam.data.view_frame(scene=sc)
+        self.d0 = -fr[0].z
+        self.x0, self.x1 = min(v.x for v in fr), max(v.x for v in fr)
+        self.y0, self.y1 = min(v.y for v in fr), max(v.y for v in fr)
+        self.pos = cam.matrix_world.translation.copy()
+        self.right = (cam.matrix_world.to_3x3() @ Vector((1, 0, 0))).normalized()
+
+    def __call__(self, p):
+        v = self.m @ p
+        z = -v.z
+        if z <= 1e-4:
+            return None
+        return ((v.x / z * self.d0 - self.x0) / (self.x1 - self.x0),
+                (v.y / z * self.d0 - self.y0) / (self.y1 - self.y0), z)
+
+
+def place_in_view(args):
+    """args: {objects: [card or mesh names], near: hero name, camera?, frames?: [start, end] (the shot), side?:
+    "left"|"right"|"both", band?: [3, 15] m from the hero, ground?: true, along?: [x, y] street direction (default:
+    the hero's motion, else the camera's view), face?: true (cards that track another camera are turned to this
+    one), spacing?: 1.5 m, samples?: 9, min_pct?: 0.5 (% of the frame an object
+    must cover for a frame to count as seen)}. Finds spots on walkable ground near
+    the hero (pavement, slightly above the road, preferred) that the camera sees for most of the shot, not hidden by
+    the hero or each other and not covering the hero, spaced apart, and moves the objects there. A walker's whole
+    path is moved so it passes the spot at mid-shot."""
+    sc = bpy.context.scene
+    names = args.get("objects") or []
+    names = [names] if isinstance(names, str) else list(names)
+    if not names:
+        raise ValueError("place_in_view needs objects: [names]")
+    obs = [_obj(n) for n in names]
+    if not args.get("near"):
+        raise ValueError("place_in_view needs near: the hero object's name")
+    hero = _obj(args["near"])
+    if hero in obs:
+        raise ValueError(f"{hero.name} is the hero: leave it out of objects")
+    cam = _camera(args.get("camera"))
+    if args.get("frames"):
+        start, end = int(args["frames"][0]), int(args["frames"][-1])
+    else:
+        try:
+            meta = json.loads(cam.get("ia_shot", "{}"))
+            start, end = int(meta["start"]), int(meta["end"])
+        except Exception:
+            start, end = sc.frame_start, sc.frame_end
+    side = str(args.get("side", "both")).lower()
+    if side not in ("left", "right", "both"):
+        raise ValueError("side must be left, right or both")
+    band = args.get("band") or [3, 15]
+    bmin, bmax = float(band[0]), float(band[1])
+    if not 0 <= bmin < bmax:
+        raise ValueError("band is [min_m, max_m] with min < max")
+    ground = bool(args.get("ground", True))
+    spacing = float(args.get("spacing", 1.5))
+    min_pct = float(args.get("min_pct", 0.5))
+    n = max(3, min(25, int(args.get("samples", 9))))
+    fm = round((start + end) / 2)
+    frames = sorted({round(start + (end - start) * i / (n - 1)) for i in range(n)} | {fm})
+    frame0 = sc.frame_current
+    hnames = {d.name for d in _descendants(hero)}
+    cards = {o.name for o in sc.objects if any(c.type in TRACKERS for c in o.constraints)}
+    retarget = {}
+    if args.get("face", True):   # a card that faces another camera is edge-on to this one: turn it to this one
+        for o in obs:
+            for c in o.constraints:
+                if c.type in TRACKERS and c.target is not None and c.target.type == 'CAMERA' and c.target != cam:
+                    retarget[o.name] = c.target.name
+                    c.target = cam
+    mine = {d.name for o in obs for d in _descendants(o)}
+
+    # pass 1: hero, camera and each object's footprint per sampled frame
+    hero_at, anchor, size, half, projs = {}, {o.name: {} for o in obs}, {}, {}, {}
+    try:
+        for f in frames:
+            sc.frame_set(f)
+            hero_at[f] = _corners([hero])
+            projs[f] = _Proj(sc, cam)
+            for o in obs:
+                lo, hi = _corners([o])
+                anchor[o.name][f] = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
+                if f == fm:
+                    size[o.name] = (hi.z - lo.z, max(hi.x - lo.x, hi.y - lo.y))
+                    half[o.name] = ((hi.x - lo.x) / 2, (hi.y - lo.y) / 2)
+        sc.frame_set(fm)
+        dg = bpy.context.evaluated_depsgraph_get()
+        hlo, hhi = hero_at[fm]
+        road = _ground_below(hero, hlo, hhi, dg, sc, hnames)
+        road = hlo.z if road is None else road
+        c0 = (hero_at[frames[0]][0] + hero_at[frames[0]][1]) / 2
+        c1 = (hero_at[frames[-1]][0] + hero_at[frames[-1]][1]) / 2
+        if args.get("along"):
+            along = Vector((float(args["along"][0]), float(args["along"][1]), 0))
+        elif (c1 - c0).to_2d().length > 0.5:
+            along = c1 - c0
+        else:
+            along = cam.matrix_world.to_3x3() @ Vector((0, 0, -1))
+        along.z = 0
+        along = Vector((1, 0, 0)) if along.length < 1e-6 else along.normalized()
+        left = Z.cross(along).normalized()
+        hw = min(hhi.x - hlo.x, hhi.y - hlo.y) / 2
+        path = [((a + b) / 2).to_2d() for a, b in hero_at.values()]
+
+        def lane_dist(q):
+            best = 1e9
+            for a, b in zip(path, path[1:] or path):
+                ab = b - a
+                t = 0.0 if ab.length < 1e-9 else max(0.0, min(1.0, (q - a).dot(ab) / ab.length_squared))
+                best = min(best, (q - (a + ab * t)).length)
+            return best
+
+        # candidates: rings around the hero at a few sampled frames, on walkable ground, not in its lane
+        cands, seen_xy = [], set()
+        centres = [(hero_at[f][0] + hero_at[f][1]) / 2 for f in frames[::2]]
+        step = max(1.0, (bmax - bmin) / 8)
+        skip_down = mine | hnames | cards
+        gcache = {}
+
+        def ground_at(x, y):
+            """Z of walkable ground (facing up, within 1 m of the road) at x, y, or None."""
+            key = (round(x * 4), round(y * 4))
+            if key not in gcache:
+                o_, gz = Vector((x, y, road + 2.5)), None
+                for _ in range(20):
+                    ok, loc, nrm, _i, hit, _m = sc.ray_cast(dg, o_, Vector((0, 0, -1)), distance=6.0)
+                    if not ok:
+                        break
+                    if hit is not None and hit.name not in skip_down:
+                        if nrm.z > 0.7 and abs(loc.z - road) < 1.0:
+                            gz = loc.z
+                        break
+                    o_ = loc - Vector((0, 0, 0.02))
+                gcache[key] = gz
+            return gcache[key]
+
+        for C in centres:
+            r = bmin
+            while r <= bmax + 1e-6:
+                for ang in range(0, 360, 15):
+                    a = math.radians(ang)
+                    off = along * (r * math.cos(a)) + left * (r * math.sin(a))
+                    lat = off.dot(left)
+                    if (side == "left" and lat < 0.5) or (side == "right" and lat > -0.5):
+                        continue
+                    q = C + off
+                    key = (round(q.x / 0.75), round(q.y / 0.75))
+                    if key in seen_xy:
+                        continue
+                    seen_xy.add(key)
+                    if lane_dist(q.to_2d()) < hw + 1.2:
+                        continue
+                    # inside a building? the hero's eye line must reach the spot
+                    eye = Vector((C.x, C.y, road + 1.0))
+                    if _first_hit(sc, dg, eye, Vector((q.x, q.y, road + 1.0)), skip_down) is not None:
+                        continue
+                    gz, pave = road, False
+                    if ground:
+                        gz = ground_at(q.x, q.y)
+                        if gz is None:
+                            continue
+                        pave = gz > road + 0.05
+                    cands.append({"p": Vector((q.x, q.y, gz)), "pave": pave, "lat": lat})
+                r += step
+        if not cands:
+            raise RuntimeError(f"no walkable ground within {bmin:g}-{bmax:g} m of {hero.name}: widen band or pass "
+                               f"ground: false")
+
+        # per object: which spots it may take. Walkers keep to one ground height along their whole path (no
+        # floating off a kerb); people and props take the pavement when there is one; fast movers (> 3 m/s, a
+        # card car) take road level. Distance = closest approach to the hero over the shot.
+        dur = max(1e-6, (frames[-1] - frames[0]) / (sc.render.fps / sc.render.fps_base))
+        hc = {f: (hero_at[f][0] + hero_at[f][1]) / 2 for f in frames}
+        valid, near_d, kind = {}, {}, {}
+        for o in obs:
+            an = anchor[o.name]
+            travel = (an[frames[-1]] - an[frames[0]]).to_2d().length
+            fast = travel / dur > 3.0
+            walker = max((an[f] - an[fm]).to_2d().length for f in frames) > 0.3
+            kind[o.name] = "traffic" if fast else "walker" if walker else "static"
+            ok_c, nd = [], {}
+            for ci, c in enumerate(cands):
+                if ground and walker:
+                    gs = [ground_at(c["p"].x + (an[f] - an[fm]).x, c["p"].y + (an[f] - an[fm]).y) for f in frames]
+                    if any(g_ is None or abs(g_ - c["p"].z) > 0.08 for g_ in gs):
+                        continue
+                ok_c.append(ci)
+                nd[ci] = min(((c["p"] + an[f] - an[fm]) - hc[f]).to_2d().length for f in frames)
+            want = [ci for ci in ok_c if cands[ci]["pave"] != fast]
+            valid[o.name] = set(want or ok_c)
+            near_d[o.name] = nd
+
+        # pass 2: per frame, each object at each candidate: in frame (any part), not hidden (frame_check's rule:
+        # under half of 5 body points blocked), cut off, standing in front of the hero
+        score = {o.name: [[0, 0, 0, 0] for _ in cands] for o in obs}   # [seen, covers hero, cut off, in frame]
+        rects = {o.name: [{} for _ in cands] for o in obs}           # frame -> screen box + depth, in frame
+        for f in frames:
+            sc.frame_set(f)
+            dg = bpy.context.evaluated_depsgraph_get()
+            pj = projs[f]
+            hlo, hhi = hero_at[f]
+            hv = [pj(c) for c in _box(hlo, hhi)]
+            hv = [v for v in hv if v is not None]
+            hx = (min(v[0] for v in hv), max(v[0] for v in hv), min(v[1] for v in hv), max(v[1] for v in hv),
+                  min(v[2] for v in hv)) if hv else None
+            rt = pj.right
+            for o in obs:
+                h, w = size[o.name]
+                rel = anchor[o.name][f] - anchor[o.name][fm]
+                rel.z = 0
+                if o.name in cards:   # a card turns to the camera: its width is across the view
+                    ext = [rt * (sx * w / 2) + Vector((0, 0, sz * h)) for sx in (-1, 1) for sz in (0, 1)]
+                else:
+                    ex, ey = half[o.name]
+                    ext = [Vector((sx * ex, sy * ey, sz * h)) for sx in (-1, 1) for sy in (-1, 1) for sz in (0, 1)]
+                body = [Vector((0, 0, h / 2))] + [rt * (sx * w * 0.35) + Vector((0, 0, sz * h))
+                                                  for sx in (-1, 1) for sz in (0.15, 0.85)]
+                for ci, c in enumerate(cands):
+                    if ci not in valid[o.name]:
+                        continue
+                    base = c["p"] + rel
+                    ev = [pj(base + e) for e in ext]
+                    if any(v is None for v in ev):
+                        continue
+                    x0, x1 = min(v[0] for v in ev), max(v[0] for v in ev)
+                    y0, y1 = min(v[1] for v in ev), max(v[1] for v in ev)
+                    if x1 <= 0 or x0 >= 1 or y1 <= 0 or y0 >= 1:
+                        continue
+                    sco = score[o.name][ci]
+                    rects[o.name][ci][f] = (x0, x1, y0, y1, ev[0][2])
+                    sco[3] += 1
+                    vis = blocked = 0
+                    for b in body:
+                        q = base + b
+                        v = pj(q)
+                        if v is None or not (0 <= v[0] <= 1 and 0 <= v[1] <= 1):
+                            continue
+                        vis += 1
+                        blocked += _first_hit(sc, dg, pj.pos, q, mine) is not None
+                    pct = max(0.0, min(x1, 1) - max(x0, 0)) * max(0.0, min(y1, 1) - max(y0, 0)) * 100
+                    if vis and blocked / vis < 0.5 and pct >= min_pct:   # frame_check's hidden + too_small
+                        sco[0] += 1
+                    if x0 < 0 or x1 > 1 or y0 < 0 or y1 > 1:
+                        sco[2] += 1
+                    vc = pj(base + body[0])
+                    if hx and vc and hx[0] - 0.02 < vc[0] < hx[1] + 0.02 and vc[1] < hx[3] and vc[2] < hx[4]:
+                        sco[1] += 1      # stands in front of the hero
+
+        # assign: the object whose best free spot is worst goes first (so one walker doesn't take every good
+        # spot); spots must be spaced from earlier picks in the world and on screen at mid-shot
+        nf = len(frames)
+        pjm = projs[fm]
+        picks, out, left_obs = [], {}, list(obs)
+
+        def overlaps(ra, rb):
+            """Frames where two placed things overlap on screen by over a third of the narrower one."""
+            n_ = 0
+            for f, a in ra.items():
+                b = rb.get(f)
+                if b is None:
+                    continue
+                ox = min(a[1], b[1]) - max(a[0], b[0])
+                oy = min(a[3], b[3]) - max(a[2], b[2])
+                if ox > min(a[1] - a[0], b[1] - b[0]) / 3 and oy > 0:
+                    n_ += 1
+            return n_
+
+        def best_for(o):
+            h, w = size[o.name]
+            best = None
+            for ci, c in enumerate(cands):
+                if ci not in valid[o.name]:
+                    continue
+                sn, cov, cut, inf = score[o.name][ci]
+                if picks:   # one in front of another hides it: count those frames against both
+                    sn -= sum(overlaps(rects[o.name][ci], q["rects"]) for q in picks)
+                if any((c["p"] - q["p"]).to_2d().length < max(spacing, (w + q["w"]) / 2 + 0.4) for q in picks):
+                    continue
+                vm = pjm(c["p"] + Vector((0, 0, h * 0.5)))
+                if vm and any(q["x"] is not None and abs(vm[0] - q["x"]) < 0.04 for q in picks):
+                    continue
+                whole = not (inf and cut >= inf)   # never shown whole: frame_check flags that
+                val = (sn * (1.0 if whole else 0.4) - 0.8 * cov - 0.1 * cut) / nf - 0.004 * near_d[o.name][ci]
+                if side == "both" and picks:   # spread both sides of the street
+                    val += 0.03 * (1 if (c["lat"] > 0) != (picks[-1]["lat"] > 0) else 0)
+                if best is None or val > best[0]:
+                    best = (val, ci, vm)
+            return best
+
+        while left_obs:
+            bests = [(best_for(o), o) for o in left_obs]
+            none = [o for b_, o in bests if b_ is None]
+            for o in none:
+                out[o.name] = {"object": o.name, "note": "no free spot left: widen band or lower spacing"}
+                left_obs.remove(o)
+            bests = [(b_, o) for b_, o in bests if b_ is not None]
+            if not bests:
+                break
+            best, o = min(bests, key=lambda t: t[0][0])
+            left_obs.remove(o)
+            h, w = size[o.name]
+            c = cands[best[1]]
+            picks.append({"p": c["p"], "w": w, "x": best[2][0] if best[2] else None, "lat": c["lat"],
+                          "rects": rects[o.name][best[1]]})
+            a = anchor[o.name][fm]
+            delta = Vector((c["p"].x - a.x, c["p"].y - a.y, (c["p"].z - a.z) if ground else 0.0))
+            walker = _shift(o, delta)
+            out[o.name] = {"object": o.name, "at": _r(c["p"], 2), "moved_m": round(delta.length, 2),
+                           "walker": walker, "pavement": c["pave"], "side": "left" if c["lat"] > 0 else "right",
+                           "from_hero_m": round(near_d[o.name][best[1]], 1), "kind": kind[o.name],
+                           "planned_seen": round(score[o.name][best[1]][0] / nf, 2)}
+            if o.name in retarget:
+                out[o.name]["faces_camera_was"] = retarget[o.name]
+            sn_, _cv, cut_, inf_ = score[o.name][best[1]]
+            if sn_ / nf < 0.25:
+                out[o.name]["note"] = ("the best spot is in view under 25% of the shot: the camera passes it "
+                                       "quickly; widen band, use a wider lens, or walk it the hero's way")
+            elif inf_ and cut_ >= inf_:
+                out[o.name]["note"] = ("never shown whole from this camera (too tall or too close for the framing): "
+                                       "try the other side, a lower fill or a wider lens")
+        out = [out[o.name] for o in obs if o.name in out]
+    finally:
+        sc.frame_set(frame0)
+    placed = [r["object"] for r in out if "at" in r]
+    chk = frame_check({"camera": cam.name, "objects": placed, "frames": frames, "mode": "shot",
+                       "heroes": [hero.name]}) if placed else {"seen": {}, "problems": [], "pass": True}
+    for r in out:
+        if r["object"] in chk["seen"]:
+            r["seen"] = chk["seen"][r["object"]]
+    return {"placed": out, "frames": [start, end], "samples": frames, "along": _r(along.to_2d(), 3),
+            "road_z": round(road, 3), "candidates": len(cands),
+            "check": {"pass": chk["pass"], "problems": chk["problems"][:8]}}
 
 
 # ---------------- render helpers ----------------
@@ -740,7 +1339,7 @@ def review(args):
     os.makedirs(fdir, exist_ok=True)
     k = _Keep()
     frame0 = sc.frame_current
-    tiles, paths, temp = [], [], None
+    tiles, paths, temp, angle_notes = [], [], None, []
     t0 = time.time()
     try:
         _use_eevee(k, sc, args.get("samples", 8))
@@ -769,14 +1368,38 @@ def review(args):
             temp.data.lens = 35
             k.set(sc, "camera", temp)
             th, tv = _tans(temp.data)
+            dg = bpy.context.evaluated_depsgraph_get()
+            skip = {d.name for o in objs for d in _descendants(o)} | {temp.name}
+            el = math.radians(20)
             for i, az in enumerate((0, 90, 180, 270)):
-                a = math.radians(az + 35)
-                hdir = Vector((math.sin(a), -math.cos(a), 0))
-                el = math.radians(20)
-                pos_of = lambda d: aim + d * (math.cos(el) * hdir + math.sin(el) * Z)  # noqa: E731
-                d = _solve(pts, aim, pos_of, th, tv, 0.5)
-                temp.location = pos_of(d)
-                temp.rotation_euler = (aim - temp.location).to_track_quat('-Z', 'Y').to_euler()
+                placed = None
+                # the planned view first; if a wall is between the target and the camera, pull in to just in
+                # front of it (target still fits) or swing round to the nearest clear direction
+                for daz in (0, 15, -15, 30, -30, 45, -45, 60, -60, 90, -90):
+                    a = math.radians(az + 35 + daz)
+                    hdir = Vector((math.sin(a), -math.cos(a), 0))
+                    pos_of = lambda d, h=hdir: aim + d * (math.cos(el) * h + math.sin(el) * Z)  # noqa: E731
+                    d = _solve(pts, aim, pos_of, th, tv, 0.5)
+                    hit = _first_hit(sc, dg, aim, pos_of(d), skip)
+                    if hit is None:
+                        placed = (pos_of(d), daz, "clear" if daz == 0 else f"turned {daz:+d} deg (view blocked)")
+                        break
+                    d_fit = _solve(pts, aim, pos_of, th, tv, 0.92)
+                    dd = hit[0] - max(0.3, 0.04 * hit[0])
+                    if dd >= d_fit:
+                        placed = (pos_of(dd), daz, f"moved in {d - dd:.1f} m in front of {hit[1]}" +
+                                  (f", turned {daz:+d} deg" if daz else ""))
+                        break
+                view = {"view": f"A{i + 1}", "azimuth": az + 35}
+                if placed is None:
+                    view["note"] = "skipped: no clear view of the target from this side"
+                    angle_notes.append(view)
+                    continue
+                pos, daz, why = placed
+                temp.location = pos
+                _set_euler(temp, (aim - pos).to_track_quat('-Z', 'Y').to_euler())
+                view.update(azimuth=az + 35 + daz, note=why, at=_r(pos, 2))
+                angle_notes.append(view)
                 p = _render_still(sc, os.path.join(fdir, f"angle{i + 1}_f{mid:05d}.png"))
                 tiles.append((p, f"A{i + 1} F{mid}"))
                 paths.append(p)
@@ -790,7 +1413,9 @@ def review(args):
     size = _sheet(tiles, out, cols=3 if len(tiles) > 4 else 2 if len(tiles) > 1 else 1)
     chk = frame_check({"camera": cam.name, "frames": frames})
     return {"file": out, "size": size, "frames": frames, "stills": paths, "seconds": round(time.time() - t0, 1),
-            "check": {"pass": chk["pass"], "problems": chk["problems"][:12], "fixes": chk["fixes"][:12]}}
+            "angles": angle_notes,
+            "check": {"pass": chk["pass"], "seen": chk["seen"], "problems": chk["problems"][:12],
+                      "fixes": chk["fixes"][:12]}}
 
 
 # ---------------- render_video ----------------
@@ -875,6 +1500,7 @@ def render_video(args):
 COMMANDS = {
     "shot": (shot, "edit"),
     "frame_check": (frame_check, "read"),
+    "place_in_view": (place_in_view, "edit"),
     "review": (review, "file"),
     "render_video": (render_video, "file"),
 }
