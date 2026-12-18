@@ -420,6 +420,33 @@ def _remove_fx(key=None):
     return gone
 
 
+def _camera_follower(key, coll, cam, args):
+    """The camera the weather box rides on. A film cut with timeline markers switches cameras (timeline.sequence), so
+    unless a camera was named, the box rides an empty that copies whichever marker camera is live at each frame."""
+    sc = bpy.context.scene
+    cams = sorted({(m.frame, m.camera) for m in sc.timeline_markers if m.camera is not None}, key=lambda t: t[0])
+    if args.get("camera") or len({c for _f, c in cams}) < 2:
+        return cam
+    f = bpy.data.objects.new(f"{TAG} {key} Camera Follow", None)
+    f["ia_fx"] = key
+    coll.objects.link(f)
+    for i, (frame, c) in enumerate(cams):
+        con = f.constraints.new('COPY_TRANSFORMS')
+        con.name = f"follow {c.name}"
+        con.target = c
+        nxt = cams[i + 1][0] if i + 1 < len(cams) else None
+        # live from its marker until the next one: step keys (one frame apart) so motion blur barely sees the switch
+        for fr, val in ((frame - 1, 0.0), (frame, 1.0)) + (((nxt - 1, 1.0), (nxt, 0.0)) if nxt else ()):
+            if i == 0 and fr == frame - 1:
+                continue
+            con.influence = val
+            con.keyframe_insert("influence", frame=fr)
+        if i == 0:
+            con.influence = 1.0
+            con.keyframe_insert("influence", frame=min(frame, sc.frame_start))
+    return f
+
+
 def _box(kind, args, cam, key, coll):
     """Where the particles live. Returns (mode, empty, size, center)."""
     area = args.get("area")
@@ -448,7 +475,7 @@ def _box(kind, args, cam, key, coll):
     e["ia_fx"] = key
     coll.objects.link(e)
     if mode == "camera":
-        e.parent = cam
+        e.parent = _camera_follower(key, coll, cam, args)
         e.matrix_parent_inverse = Matrix.Identity(4)
         e.location = (0, 0, -BOX[kind][0][3])
         e.empty_display_type = 'PLAIN_AXES'
