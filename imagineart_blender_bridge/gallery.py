@@ -25,7 +25,7 @@ import bpy
 import gpu
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 from . import jobs, link, paths, thumbs
 
@@ -735,6 +735,48 @@ def _face(objs, toward):
         o.rotation_euler = (math.pi / 2, 0.0, math.atan2(d.x, -d.y))
 
 
+def _yaw(objs, deg):
+    import math
+    for n in objs:
+        o = bpy.data.objects.get(n)
+        if o is not None and (o.parent is None or o.parent.name not in objs):
+            o.rotation_euler.z += math.radians(deg)
+            o.location = Matrix.Rotation(math.radians(deg), 4, 'Z') @ o.location
+
+
+def _set_size(objs, size):
+    """Scale uniformly so the longest side is `size` metres (a 4.7 m car, a 12 m tree)."""
+    roots = [bpy.data.objects[n] for n in objs if n in bpy.data.objects and bpy.data.objects[n].parent is None]
+    bpy.context.view_layer.update()
+    b = jobs._world_bounds([bpy.data.objects[n] for n in objs if n in bpy.data.objects])
+    if not b:
+        return None
+    longest = max(b[1].x - b[0].x, b[1].y - b[0].y, b[1].z - b[0].z)
+    if longest < 1e-6:
+        return None
+    k = float(size) / longest
+    for o in roots:
+        o.scale *= k
+        o.location *= k
+    return round(k, 4)
+
+
+def _ground_point(loc, objs):
+    """The surface under `loc` (ignoring the new objects): where a model should stand."""
+    sc = bpy.context.scene
+    dg = bpy.context.evaluated_depsgraph_get()
+    skip = set(objs)
+    origin = Vector((loc.x, loc.y, loc.z + 50.0))
+    for _ in range(8):
+        hit, p, _n, _i, ob, _m = sc.ray_cast(dg, origin, Vector((0, 0, -1)), distance=500.0)
+        if not hit:
+            return loc
+        if ob.name not in skip and not ob.name.startswith("ImagineArt cutout"):
+            return Vector((loc.x, loc.y, p.z))
+        origin = p + Vector((0, 0, -0.001))
+    return loc
+
+
 def _set_height(objs, height):
     """Scale the new objects uniformly so they stand `height` metres tall (generated models arrive about 1 m)."""
     roots = [bpy.data.objects[n] for n in objs if n in bpy.data.objects and bpy.data.objects[n].parent is None]
@@ -749,9 +791,12 @@ def _set_height(objs, height):
     return round(k, 4)
 
 
-def place(item, target=None, location=None, face_index=-1, height=None, toward=None):
+def place(item, target=None, location=None, face_index=-1, height=None, toward=None, size=None, yaw_deg=None,
+          name=None, ground=True):
     """Bring a gallery item into the scene. target: object name or None; location: world point or None (beside the
     scene); height: metres tall for models and planes; toward: point planes turn to face (default: the scene camera).
+    Models also take size (metres along their longest side), yaw_deg (turn about Z), name, and ground (stand on the
+    surface below the location, default true).
     Returns a short result dict. One undo step."""
     k, mode, f = item["kind"], item["mode"], item["file"]
     ob = bpy.data.objects.get(target) if target else None
@@ -782,9 +827,19 @@ def place(item, target=None, location=None, face_index=-1, height=None, toward=N
     if k in ("image", "video") and location is not None:
         cam = bpy.context.scene.camera
         _face(objs, toward if toward is not None else (cam.matrix_world.translation if cam else Vector((0, -10, 1.6))))
-    scaled = _set_height(objs, height) if height else None
+    if yaw_deg and k == "model":
+        _yaw(objs, float(yaw_deg))
+    scaled = _set_size(objs, size) if size and k == "model" else (_set_height(objs, height) if height else None)
     if location is not None:
-        _move_to(objs, Vector(location))
+        loc = Vector(location)
+        if ground and k == "model":
+            loc = _ground_point(loc, objs)
+        _move_to(objs, loc)
+    if name and k == "model" and objs:
+        roots = [n for n in objs if bpy.data.objects[n].parent is None or bpy.data.objects[n].parent.name not in objs]
+        if len(roots) == 1:
+            bpy.data.objects[roots[0]].name = name
+            objs = [bpy.data.objects[name].name if n == roots[0] else n for n in objs]
     elif scaled:
         jobs.place_beside_scene(objs)
     for o in bpy.context.selected_objects:

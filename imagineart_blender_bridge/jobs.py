@@ -204,6 +204,8 @@ def _scene_defaults(feature, place):
     """Main thread, at start: where a scene piece goes is decided now (the selection or cursor may change while
     the job runs). Material: the selected meshes; backdrop: the scene camera; cutout: the 3D cursor; sound: the
     current frame."""
+    if place is False:
+        return False
     mode = feature.get("import")
     p = dict(place or {})
     if mode == "material" and not p.get("targets") and not p.get("target"):
@@ -546,9 +548,13 @@ def import_media(files, mode, label, tag, place=True):
     return out
 
 
+def _place_opts(p):
+    return {k: p.get(k) for k in ("size", "yaw_deg", "name", "ground") if p.get(k) is not None}
+
+
 def _import(job):
-    if job.get("no_import"):  # Studio rounds: results stay in Studio and the gallery until the user places one
-        return []
+    if job.get("no_import") or job.get("place") is False:  # Studio rounds / place:false: gallery only (e.g. a
+        return []                                           # reference image for image -> 3D)
     feature = catalog.get(job["feature"])
     mode = feature.get("import", "file")
     from . import scene_kit
@@ -562,7 +568,7 @@ def _import(job):
         from . import gallery
         p = job["place"]
         first = {"id": job["id"], "label": job["label"], "kind": KIND.get(mode, "file"), "mode": mode, "file": job["files"][0]}
-        r = gallery.place(first, p.get("target"), p.get("location"), -1, p.get("height"))
+        r = gallery.place(first, p.get("target"), p.get("location"), -1, p.get("height"), **_place_opts(p))
         job["placed"] = r
         rest = import_media(job["files"][1:], mode, job["label"], job["id"][-6:]) if job["files"][1:] else []
         return (r.get("objects") or [r.get("material") or r.get("camera") or "world"]) + rest
@@ -598,7 +604,7 @@ def finish_external(jid, files, mode="auto", place=None, error=None):
     elif place:
         from . import gallery
         first = {"id": jid, "label": job["label"], "kind": KIND.get(m, "file"), "mode": m, "file": files[0]}
-        r = gallery.place(first, place.get("target"), place.get("location"), -1, place.get("height"))
+        r = gallery.place(first, place.get("target"), place.get("location"), -1, place.get("height"), **_place_opts(place))
         job["placed"] = r
         job["imported"] = r.get("objects") or []
     else:

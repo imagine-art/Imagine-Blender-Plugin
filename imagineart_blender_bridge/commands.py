@@ -396,7 +396,8 @@ def place_item(args):
     it = gallery.find_item(args["item"])
     if it is None:
         raise KeyError(f"no gallery item {args['item']!r}")
-    r = gallery.place(it, args.get("target"), args.get("location"), -1, args.get("height"))
+    r = gallery.place(it, args.get("target"), args.get("location"), -1, args.get("height"),
+                      **{k: args[k] for k in ("size", "yaw_deg", "name", "ground") if args.get(k) is not None})
     _link.event("placed", item=it["id"], label=it["label"], by="agent", **r)
     return r
 
@@ -684,3 +685,10 @@ COMMANDS = {
     "import_asset": (import_asset, "edit"),
     "exec": (run_python, "code"),
 }
+
+# Staging commands (2026-12-18): light and looks, camera and checks, motion. Each module keeps its own COMMANDS.
+for _mod in ("looks", "cine", "motion"):
+    try:
+        COMMANDS.update(__import__(f"{__package__}.{_mod}", fromlist=["COMMANDS"]).COMMANDS)
+    except ImportError:
+        pass

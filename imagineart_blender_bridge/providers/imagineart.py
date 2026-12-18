@@ -64,6 +64,19 @@ def _assets(r):
     return a if isinstance(a, list) else []
 
 
+_FATAL = re.compile(r"unauthori|access to the organi|forbidden|\b40[13]\b|sign-in expired", re.I)
+
+
+def _status_error(r):
+    """The text of a status reply that is an error (isError, or "Unable to fetch status ..."), else None."""
+    if not isinstance(r, dict):
+        return None
+    txt = " ".join(c.get("text", "") for c in (r.get("content") or []) if isinstance(c, dict))
+    if r.get("isError") or re.match(r"\s*unable to fetch status", txt, re.I):
+        return txt or "error"
+    return None
+
+
 class ImagineArtClient:
     def upload(self, path):
         return _ask("upload", timeout=600, file=path)["url"]
@@ -92,6 +105,7 @@ class ImagineArtClient:
         ready = {a["id"]: a for a in sub.get("done") or []}
         for aid in sub["ids"]:
             a = ready.get(aid) or {"id": aid, "status": "queued"}
+            errors = 0
             while True:
                 st = str(a.get("status") or "")
                 if a.get("errorMessage") or FAILED.search(st):
@@ -108,8 +122,19 @@ class ImagineArtClient:
                     on_status(st or "queued")
                 try:
                     r = _ask("status", timeout=120, id=aid, tool=tools[0])
-                except ProviderError:
-                    r = None
+                    err = _status_error(r)
+                except ProviderError as e:
+                    r, err = None, str(e)
+                if err:  # a status check that fails must fail the job, not look "queued" forever (B-49)
+                    if _FATAL.search(err):
+                        raise ProviderError(f"ImagineArt status check failed: {err[:300]}")
+                    errors += 1
+                    if errors >= 20:
+                        raise ProviderError(f"ImagineArt status check failed {errors} times: {err[:300]}")
+                    tools.append(tools.pop(0))  # music and sound answer on the other status tool: try it next
+                    time.sleep(3 if errors <= len(tools) else min(30, 3 * errors))
+                    continue
+                errors = 0
                 got = _assets(r)
                 nxt = next((x for x in got if x.get("id") == aid), got[0] if len(got) == 1 else None)
                 if nxt:
