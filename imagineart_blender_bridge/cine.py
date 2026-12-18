@@ -602,6 +602,56 @@ def shot(args):
 
 
 # ---------------- frame_check ----------------
+def _is_card(o):
+    """A cutout card, whatever it was renamed to: an upright image plane that tracks the camera, or one the plugin
+    placed in its scene pieces collection. Crowd copies count as one subject each only when asked for."""
+    if o.name.startswith("IA Crowd"):
+        return False
+    if any(c.type in {'LOCKED_TRACK', 'TRACK_TO', 'DAMPED_TRACK'} for c in o.constraints) and o.type == 'MESH':
+        return len(o.data.polygons) <= 4
+    return any(c.name.startswith("ImagineArt scene pieces") for c in o.users_collection) and o.type == 'MESH' \
+        and len(o.data.polygons) <= 4
+
+
+def _not_surface(o):
+    """Fog boxes, helpers and cards are not ground to stand on."""
+    if o.name.startswith(("IA Look", "ImagineArt cutout", "IA Crowd")) or o.hide_render:
+        return True
+    if o.display_type in {'BOUNDS', 'WIRE'}:
+        return True
+    return any(c.type in {'LOCKED_TRACK', 'TRACK_TO', 'DAMPED_TRACK'} for c in o.constraints)
+
+
+def _grounded_kind(o, subjects):
+    """Only things that should stand on something are checked: subjects, generated models and their parts. Joined
+    building blocks, roofs, lamp bars, the ground itself and volumes are layout, not props."""
+    if o.name.startswith("IA Wheel "):  # a car's wheels are judged with the car
+        return False
+    if o in subjects:
+        return True
+    if _not_surface(o):
+        return False
+    return any(c.name.startswith("ImagineArt 3D model") for c in o.users_collection)
+
+
+def _true_bottom(names, dg, fallback):
+    """Lowest evaluated vertex of an object and its parts (bounding boxes of rotated parts overshoot)."""
+    low = None
+    for n in names:
+        ob = bpy.data.objects.get(n)
+        if ob is None or ob.type != 'MESH':
+            continue
+        e = ob.evaluated_get(dg)
+        vs = e.data.vertices
+        step = max(1, len(vs) // 20000)
+        mw = e.matrix_world
+        for i in range(0, len(vs), step):
+            z = (mw @ vs[i].co).z
+            if low is None or z < low:
+                low = z
+    return fallback if low is None else low
+
+
 def _ground_below(o, lo, hi, dg, sc, selfnames):
     """Z of the first surface under the object's bbox centre that is not the object itself, or None."""
     org = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, hi.z + 0.01))
@@ -610,7 +660,7 @@ def _ground_below(o, lo, hi, dg, sc, selfnames):
         ok, loc, _n, _i, hit, _m = sc.ray_cast(dg, org, down, distance=1e5)
         if not ok:
             return None
-        if hit is not None and hit.name not in selfnames:
+        if hit is not None and hit.name not in selfnames and not _not_surface(hit):
             return loc.z
         org = loc + down * 0.02
     return None
@@ -660,7 +710,7 @@ def frame_check(args):
     else:
         vis = [o for o in sc.objects if o.type == 'MESH' and o.visible_get() and not o.hide_render]
         subjects = [o for o in vis if o.name.startswith("ImagineArt cutout") or o.name.startswith("Car")
-                    or o.name in heroes]
+                    or o.name in heroes or _is_card(o) or o.get("ia_kind")]
         subjects += [bpy.data.objects[n] for n in heroes if bpy.data.objects[n] not in subjects]
         others = [o for o in vis if o not in subjects]
     frames = _frames_arg(args.get("frames"), sc)
@@ -770,14 +820,14 @@ def frame_check(args):
                             side, mv = "right", max(ors) - min(srs) + 0.2
                         else:
                             side, mv = "left", max(srs) - min(ors) + 0.2
-                        ev[o.name].append(("hidden", f, round(frac, 2),
-                                           f"{o.name} is {frac:.0%} hidden behind {occ}: move it {mv:.1f} m to the "
-                                           f"camera's {side}, or in front of {occ}"))
+                        tip = (f"move it {mv:.1f} m to the camera's {side}, or in front of {occ}" if mv <= 30
+                               else f"move it in front of {occ} (toward the camera)")  # a city-wide joined mesh
+                        ev[o.name].append(("hidden", f, round(frac, 2), f"{o.name} is {frac:.0%} hidden behind {occ}: {tip}"))
                     else:
                         st[o.name]["seen"] += 1
-                g = _ground_below(o, lo, hi, dg, sc, family)
+                g = _ground_below(o, lo, hi, dg, sc, family) if _grounded_kind(o, subjects) else None
                 if g is not None:
-                    gap = lo.z - g
+                    gap = _true_bottom(family, dg, lo.z) - g  # real vertices: a spinning wheel's box dips below
                     if gap > 0.05:
                         note(o, "floating", f, round(gap, 3),
                              f"lower {o.name} {gap:.2f} m to the ground (bottom at z={g:.2f})")
