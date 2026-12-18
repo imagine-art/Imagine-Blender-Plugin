@@ -622,6 +622,26 @@ def model_inspect(args):
     return out
 
 
+def _surface_under(o, bottom):
+    """(z, what) of the surface under the model, ignoring itself, its parts, cards and look helpers; with nothing
+    below (an empty scene, a kit laid out off to the side) the world floor z = 0 (2026-12-18: kit pieces kept their
+    import height: a bin floated 0.4 m, a lamp sank 1.8 m)."""
+    sc = bpy.context.scene
+    dg = bpy.context.evaluated_depsgraph_get()
+    skip = {o.name} | {c.name for c in o.children_recursive}
+    t = o.matrix_world.translation
+    origin = Vector((t.x, t.y, max(bottom, t.z) + 50.0))
+    for _ in range(12):
+        hit, p, _n, _i, ob, _m = sc.ray_cast(dg, origin, Vector((0, 0, -1)), distance=1000.0)
+        if not hit:
+            break
+        if ob.name not in skip and not ob.name.startswith(("ImagineArt cutout", "IA Look", "IA FX", "IA Crowd")) \
+                and not ob.hide_render:
+            return p.z, f"{ob.name}"
+        origin = p + Vector((0, 0, -0.001))
+    return 0.0, "the ground (z 0)"
+
+
 def model_prep(args):
     """args: {object, kind?, size?: metres along the longest side (default: typical for its kind), name?,
     face?: [x, y, z] point or "camera" (turn its front toward it), location?: [x, y, z] (default: where it is),
@@ -660,14 +680,14 @@ def model_prep(args):
         did.append("moved")
     bpy.context.view_layer.update()
     if args.get("ground", True):
-        from .gallery import _ground_point  # the surface under it, ignoring itself
         mw = o.matrix_world
-        wv = [mw @ Vector(c) for c in o.bound_box]
-        bottom = min(v.z for v in wv)
-        p = _ground_point(Vector((o.matrix_world.translation.x, o.matrix_world.translation.y, bottom)), [o.name])
-        if abs(p.z - bottom) > 0.005:
-            o.location.z += p.z - bottom
-            did.append(f"stood on the ground ({p.z - bottom:+.2f} m)")
+        vs = o.data.vertices
+        step = max(1, len(vs) // 20000)
+        bottom = min((mw @ vs[i].co).z for i in range(0, len(vs), step))  # vertices: a turned box overshoots
+        gz, on = _surface_under(o, bottom)
+        if abs(gz - bottom) > 0.005:
+            o.location.z += gz - bottom
+            did.append(f"stood on {on} ({gz - bottom:+.2f} m)")
     # 4. weight
     tris = rep["tris"]
     cap = int(args.get("max_tris", 300000))

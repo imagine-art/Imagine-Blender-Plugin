@@ -156,7 +156,7 @@
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
    "label": "Texture to material (ImagineArt)",
-   "description": "A seamless, tileable texture from a prompt (optionally a reference photo), applied as a material to the selected meshes at a real-world tile size (place.tile, metres per repeat; default 1). Roughness and bump come from its tones. No UVs needed. params.model picks a model (imagineart_call list_options).",
+   "description": "A seamless, tileable texture from a prompt (optionally a reference photo), applied as a material to the selected meshes at a real-world tile size (place.tile, metres per repeat; default 1). Roughness and bump come from its tones. No UVs needed. params.model picks a model (imagineart_call list_options). Made at 2K by default (params.resolution \"4K\" for hero surfaces seen up close; may cost more credits).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true,
@@ -165,7 +165,8 @@
    },
    "prompt_template": "{prompt}, seamless tileable texture, flat orthographic top-down view, even diffuse lighting, no shadows, no perspective, no objects, fills the whole frame",
    "defaults": {
-    "aspect_ratio": "1:1"
+    "aspect_ratio": "1:1",
+    "resolution": "2K"
    },
    "output": {
     "ext": ".png"
@@ -182,7 +183,7 @@
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
    "label": "Building facade (ImagineArt)",
-   "description": "A flat, front-on, seamless building facade with a regular window grid, applied to the selected building meshes (box projection, no UVs; floors line up from the ground; each building gets its own offset and tint). place.tile: metres one repeat spans across (default 12: the prompt asks for 4 storeys x 4 bays). place.windows: [bays, storeys] per repeat switches whole windows on and off at random (material property ia_window_lit = the share lit). place.glow: lit-window strength (default 0, daylight); night looks raise it through the material property ia_window_glow. params.model picks a model (imagineart_call list_options).",
+   "description": "A flat, front-on, seamless building facade with a regular window grid, applied to the selected building meshes (box projection, no UVs; floors line up from the ground; each building gets its own offset and tint). place.tile: metres one repeat spans across (default 12: the prompt asks for 4 storeys x 4 bays). place.windows: [bays, storeys] per repeat switches whole windows on and off at random (material property ia_window_lit = the share lit). place.glow: lit-window strength (default 0, daylight); night looks raise it through the material property ia_window_glow. params.model picks a model (imagineart_call list_options). Made at 2K by default (params.resolution \"4K\" for hero surfaces seen up close; may cost more credits).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true,
@@ -191,7 +192,8 @@
    },
    "prompt_template": "{prompt}, building facade texture, flat front-on orthographic elevation, no perspective, seamless and tileable on all four edges, exactly four storeys and four window bays in a regular grid, walls in a muted mid-tone material, some windows lit warm from inside and clearly brighter than the walls, the rest dark glass, even diffuse light, no sky, no ground, no people, no text, no signs",
    "defaults": {
-    "aspect_ratio": "1:1"
+    "aspect_ratio": "1:1",
+    "resolution": "2K"
    },
    "output": {
     "ext": ".png"
@@ -208,7 +210,7 @@
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
    "label": "Backdrop plate (ImagineArt)",
-   "description": "A wide background plate on a self-lit card parented to the scene camera, filling its frame at a distance (place.distance, metres; default 40). Casts no shadows. Matches the camera's aspect if you pass aspect_ratio. params.model picks a model (imagineart_call list_options).",
+   "description": "A wide background plate on a self-lit card parented to the scene camera, filling its frame at a distance (place.distance, metres; default 40). Casts no shadows. Matches the camera's aspect if you pass aspect_ratio. params.model picks a model (imagineart_call list_options). Made at 2K by default (params.resolution \"4K\" for hero surfaces seen up close; may cost more credits).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true,
@@ -228,7 +230,8 @@
     "9:16"
    ],
    "defaults": {
-    "aspect_ratio": "16:9"
+    "aspect_ratio": "16:9",
+    "resolution": "2K"
    },
    "output": {
     "ext": ".png"
@@ -245,7 +248,7 @@
    "tool": "generate_image",
    "endpoint": "imagineart/generate_image",
    "label": "Sky / 360 world (ImagineArt, premium)",
-   "description": "Premium: needs a paid ImagineArt plan (it uses flux-3; free plans only get imagine-art-2.0). A 2:1 equirectangular panorama set as the world (lighting and reflections, keeps the previous world).",
+   "description": "Premium: needs a paid ImagineArt plan (it uses flux-3; free plans only get imagine-art-2.0). A 2:1 equirectangular panorama set as the world (lighting and reflections, keeps the previous world). Made at 4K (a 360 world needs the pixels).",
    "inputs": {
     "prompt": "prompt",
     "prompt_required": true
@@ -253,7 +256,8 @@
    "prompt_template": "{prompt}, 360 degree equirectangular panorama, full spherical sky and horizon, seamless left and right edges, no text",
    "defaults": {
     "model": "flux-3",
-    "aspect_ratio": "2:1"
+    "aspect_ratio": "2:1",
+    "resolution": "4k"
    },
    "output": {
     "ext": ".png"

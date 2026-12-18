@@ -56,7 +56,7 @@ class IAB_Prefs(bpy.types.AddonPreferences):
     exec_policy: bpy.props.EnumProperty(name="Run Python", default="allow", items=POLICY_ITEMS,
                                         description="Whether AI apps may run Python in this Blender. "
                                                     "Its edits are undoable (Ctrl+Z)")
-    exec_mode: bpy.props.EnumProperty(name="Run Python mode", default="guarded",
+    exec_mode: bpy.props.EnumProperty(name="Python safety", default="guarded",
                                       items=(("guarded", "Guarded", "Scene code runs; no system commands, network, add-on "
                                               "installs, preference writes or files outside the project"),
                                              ("full", "Full", "Any Python (only for trusted agents)"),
