@@ -176,6 +176,32 @@
    "model_kind": "image"
   },
   {
+   "id": "ia.facade",
+   "group": "material",
+   "provider": "imagineart",
+   "tool": "generate_image",
+   "endpoint": "imagineart/generate_image",
+   "label": "Building facade (ImagineArt)",
+   "description": "A flat, front-on, seamless building facade with a regular window grid, applied to the selected building meshes (box projection, no UVs; floors line up from the ground; each building gets its own offset and tint). place.tile: metres one repeat spans across (default 12: the prompt asks for 4 storeys x 4 bays). place.windows: [bays, storeys] per repeat switches whole windows on and off at random (material property ia_window_lit = the share lit). place.glow: lit-window strength (default 0, daylight); night looks raise it through the material property ia_window_glow. params.model picks a model (imagineart_call list_options).",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true,
+    "images": "image_url",
+    "max_images": 2
+   },
+   "prompt_template": "{prompt}, building facade texture, flat front-on orthographic elevation, no perspective, seamless and tileable on all four edges, exactly four storeys and four window bays in a regular grid, walls in a muted mid-tone material, some windows lit warm from inside and clearly brighter than the walls, the rest dark glass, even diffuse light, no sky, no ground, no people, no text, no signs",
+   "defaults": {
+    "aspect_ratio": "1:1"
+   },
+   "output": {
+    "ext": ".png"
+   },
+   "import": "facade",
+   "price": "ImagineArt credits",
+   "timeout": 900,
+   "model_kind": "image"
+  },
+  {
    "id": "ia.backdrop",
    "group": "environment",
    "provider": "imagineart",
@@ -298,6 +324,48 @@
    "import": "cutout",
    "price": "ImagineArt credits",
    "timeout": 900
+  },
+  {
+   "id": "ia.cutout_video",
+   "group": "cutout",
+   "provider": "imagineart",
+   "tool": "generate_image",
+   "endpoint": "imagineart/generate_image",
+   "label": "Animated cutout (ImagineArt)",
+   "description": "Generates one subject (a person, animal or prop) on a plain green screen, animates it with ImagineArt image-to-video in a looping action in place (walking on the spot, waving, idling: say it in the prompt), and plays the video on an upright card in the scene with a chroma key in its material (green removed, spill suppressed, soft edge), looping, turning to face the camera. place.height: the subject's height in metres (default 1.7, measured on the first frame; place.fit false makes it the card's), place.location (default the 3D cursor), place.offset: frames to shift the loop (desync copies in a crowd), place.name: re-running with the same name replaces that card. Two ImagineArt steps (image, then a 5 s video).",
+   "inputs": {
+    "prompt": "prompt",
+    "prompt_required": true,
+    "images": "image_url",
+    "max_images": 2
+   },
+   "prompt_template": "{prompt}, one subject, the whole figure in frame from head to feet with a little space around it, standing in the centre, isolated on a flat pure chroma-key green background (#00B140), even soft frontal light, no shadow on the background, no green on the subject, no text",
+   "defaults": {
+    "aspect_ratio": "9:16"
+   },
+   "chain": [
+    {
+     "tool": "generate_video",
+     "arg": "image_url",
+     "arg_list": true,
+     "label": "animating",
+     "args": {
+      "model": "seedance-pro-fast",
+      "resolution": "720p",
+      "duration": "5",
+      "aspect_ratio": "9:16",
+      "prompt": "The subject stays on the same spot and repeats one gentle, natural motion in place (walking on the spot, swaying, waving or idling), the whole body always in frame, locked-off static camera, no camera movement, no zoom, the flat green background stays unchanged and evenly lit with no shadows on it, nothing new enters the frame, it ends in the pose it starts in so it loops"
+     },
+     "prompt_template": "{prompt}; the subject stays on the same spot and repeats one gentle, natural motion in place (walking on the spot, swaying, waving or idling), the whole body always in frame, locked-off static camera, no camera movement, no zoom, the flat green background stays unchanged and evenly lit with no shadows on it, nothing new enters the frame, it ends in the pose it starts in so it loops"
+    }
+   ],
+   "output": {
+    "ext": ".mp4"
+   },
+   "import": "cutout_video",
+   "price": "ImagineArt credits (two steps: an image, then a 5 s video)",
+   "timeout": 2400,
+   "model_kind": "image"
   },
   {
    "id": "ia.music",

@@ -433,6 +433,13 @@ def _wet(mat, amount, extent):
 # ---------------- lit windows ----------------
 def _windows(mat, strength, threshold):
     """Emission from the texture's own bright, warm pixels (a generated facade's windows)."""
+    if mat.get("ia_facade"):  # an ia.facade material has its own lit windows: just turn them up (scene_kit)
+        try:
+            from . import scene_kit
+        except ImportError:
+            return False
+        scene_kit.set_window_glow(mat, strength)
+        return True
     nt, b = mat.node_tree, _principled(mat)
     tex = _image_tex(mat)
     if b is None or tex is None:

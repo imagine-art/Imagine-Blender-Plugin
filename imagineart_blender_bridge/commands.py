@@ -688,7 +688,7 @@ COMMANDS = {
     "exec": (run_python, "code"),
 }
 
-STAGING = ("looks", "cine", "motion", "models")
+STAGING = ("looks", "cine", "motion", "models", "timeline", "envgen", "fx", "export", "guard", "batch")
 
 
 def reload_staging(args):

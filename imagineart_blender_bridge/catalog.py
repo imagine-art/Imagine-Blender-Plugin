@@ -5,13 +5,16 @@ IAB_CATALOG may point at another catalog file (tests use a fake one).
 
 Feature fields:
   id, group (image | video | material | environment | cutout | audio | model3d), label, endpoint, description,
-  provider (imagineart: the only one since 0.16), tool, status_tool, premium (paid ImagineArt plans only: no fallback, a clear error), model_kind (image | video: the model picker), models: [ids] (a fixed picker list, first = default; 3D), chain: [{tool, arg, label}] (ImagineArt steps run in order),
+  provider (imagineart: the only one since 0.16), tool, status_tool, premium (paid ImagineArt plans only: no fallback, a clear error), model_kind (image | video: the model picker), models: [ids] (a fixed picker list, first = default; 3D), chain: [{tool, arg, label, args?, arg_list?, prompt_template?}] (ImagineArt steps run in order; each takes the previous result's URL in
+  `arg`, as a one-item list when arg_list (e.g. generate_video's image_url); args are fixed arguments; prompt_template
+  "{prompt}, ..." builds the step's own prompt from the job's prompt, args.prompt being the fallback),
   inputs: {prompt: field, prompt_required, image: field | images: field (list), image_required, min_images, max_images,
           prompt_or_image (at least one of the two)},
   knobs: {aspect|seed|duration|negative|resolution: provider field}, aspect_values: [...], duration_values: [...],
   defaults: {field: value}, model_defaults: {model: {field: value}} (applied for the chosen model; dicts merge,
   the caller's values win), output: {path, extra: [paths], ext},
-  import: image_plane | video_plane | model | hdri | file | material | backdrop | cutout | sound (scene_kit.py),
+  import: image_plane | video_plane | model | hdri | file | material | facade | backdrop | cutout | cutout_video | sound
+  (the last six are scene_kit.py pieces),
   price: human text (est.), timeout: s, license: note
 """
 import json

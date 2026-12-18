@@ -43,7 +43,8 @@ def adopt(path, group):
 
 
 GROUP_OF = {"model": "model3d", "image_plane": "image", "video_plane": "video", "hdri": "environment",
-            "material": "material", "backdrop": "environment", "cutout": "cutout", "sound": "audio"}
+            "material": "material", "backdrop": "environment", "cutout": "cutout", "sound": "audio",
+            "facade": "material", "cutout_video": "cutout"}
 
 
 def output_dir():
@@ -208,7 +209,7 @@ def _scene_defaults(feature, place):
         return False
     mode = feature.get("import")
     p = dict(place or {})
-    if mode == "material" and not p.get("targets") and not p.get("target"):
+    if mode in ("material", "facade") and not p.get("targets") and not p.get("target"):
         p["targets"] = [o.name for o in bpy.context.selected_objects if o.type == 'MESH']
         if not p["targets"]:
             raise ValueError("select the mesh(es) the material is for, or give place.target")
@@ -216,7 +217,7 @@ def _scene_defaults(feature, place):
         if not bpy.context.scene.camera:
             raise ValueError("a backdrop needs a scene camera")
         p["camera"] = bpy.context.scene.camera.name
-    elif mode == "cutout" and p.get("location") is None:
+    elif mode in ("cutout", "cutout_video") and p.get("location") is None:
         p["location"] = list(bpy.context.scene.cursor.location)
     elif mode == "sound" and p.get("frame") is None:
         p["frame"] = bpy.context.scene.frame_current
@@ -262,7 +263,11 @@ def _ia_follow(job, feature, client, sub):
     for i in range(int(job["sub"].get("step", 0)), len(chain)):
         st = chain[i]
         phase(job, st.get("label") or st["tool"])
-        sub = client.submit(st["tool"], {**st.get("args", {}), st["arg"]: urls[0]}, st.get("status_tool"))
+        step_args = dict(st.get("args", {}))
+        if st.get("prompt_template"):  # this step's prompt carries the user's words (e.g. the video of a cutout)
+            step_args["prompt"] = st["prompt_template"].format(prompt=job.get("prompt") or "the subject")
+        step_args[st["arg"]] = [urls[0]] if st.get("arg_list") else urls[0]
+        sub = client.submit(st["tool"], step_args, st.get("status_tool"))
         job["sub"] = {**{k: sub[k] for k in ("provider", "tool", "ids", "status_tool")}, "step": i + 1}
         _save_history()
         urls = client.wait(sub, on_status=on_status, timeout=feature.get("timeout", 1800), should_stop=stop)
@@ -491,7 +496,8 @@ def place_beside_scene(names, gap=0.5):
 
 
 KIND = {"model": "model", "image_plane": "image", "video_plane": "video", "hdri": "environment", "file": "file",
-        "material": "image", "backdrop": "image", "cutout": "image", "sound": "audio"}
+        "material": "image", "backdrop": "image", "cutout": "image", "sound": "audio",
+        "facade": "image", "cutout_video": "video"}
 MODEL_EXT = {".glb", ".gltf", ".fbx", ".obj", ".stl", ".ply", ".usd", ".usda", ".usdc", ".usdz", ".blend"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}

@@ -324,6 +324,56 @@ def _forward_local(o, axis):
     return AXES[key].copy(), key
 
 
+STEER = "IA Steer "
+
+
+def _wheel_in_car(w, o):
+    """The wheel's parent space as a matrix in the car's local space, with any steering at rest (0)."""
+    p = w.parent
+    if p == o:
+        return w.matrix_parent_inverse.copy()
+    if p is not None and p.parent == o and p.name.startswith(STEER):
+        return p.matrix_parent_inverse @ w.matrix_parent_inverse
+    if p is None:
+        return o.matrix_world.inverted()
+    return o.matrix_world.inverted() @ p.matrix_world @ w.matrix_parent_inverse
+
+
+def _front_wheels(o, wheels, fwd_local):
+    """Wheels that steer: vehicle_rig names them 'IA Wheel <car> F..'; other wheels: the front-most axle by position."""
+    if len(wheels) < 2:
+        return []
+    tag = f"IA Wheel {o.name} "
+    if all(w.name.startswith(tag) for w in wheels):
+        return [w for w in wheels if w.name[len(tag):].startswith("F")]
+    f = fwd_local.normalized()
+    pos = {w: (_wheel_in_car(w, o) @ w.location).dot(f) for w in wheels}
+    hi, lo = max(pos.values()), min(pos.values())
+    if hi - lo < 0.5:
+        return []
+    return [w for w in wheels if pos[w] >= hi - 0.15 * (hi - lo)]
+
+
+def _steer_empty(o, w, m_old, B):
+    """A parent empty 'IA Steer <wheel>' at the wheel centre whose local Z is the car's up: steering is its Z rotation,
+    the wheel spins inside it about its own axle (yaw and spin never share an Euler, so no gimbal fight)."""
+    name = (STEER + w.name)[:63]
+    st = bpy.data.objects.get(name)
+    if st is None or st.type != 'EMPTY':
+        st = bpy.data.objects.new(name, None)
+        st.empty_display_type, st.empty_display_size = 'ARROWS', 0.3
+        for c in (o.users_collection or [bpy.context.scene.collection]):
+            c.objects.link(st)
+    st.parent = o
+    centre = m_old @ w.location
+    pi = Matrix.Translation(centre) @ B.to_4x4()
+    st.matrix_parent_inverse = pi
+    st.location = (0, 0, 0)
+    w.parent = st
+    w.matrix_parent_inverse = pi.inverted() @ m_old
+    return st
+
+
 def drive(args):
     """args: {object, points?: [[x,y,z],..] | path?: curve name, speed_kmh?: 30, start?, end?, forward_axis?,
     ground?: true, wheels?: [names], body?: true, ease?: false, loop?: false, corner_radius?: 6}"""
@@ -378,6 +428,14 @@ def drive(args):
     a0 = math.atan2(fwd_w.y, fwd_w.x)
     ground = bool(args.get("ground", True))
     wheel_objs = [_obj(n) for n in (args.get("wheels") or [])]
+    if wheel_objs:  # a rigged car stands on its tyres, which vehicle_rig cut out of the body mesh: not on the underbody
+        Mr = Matrix.LocRotScale(None, rot0, o.scale)
+        lo_w = []
+        for w in wheel_objs:
+            wl, wr, _ = _rest(w)
+            Mw = _wheel_in_car(w, o) @ Matrix.LocRotScale(wl, wr, w.scale)
+            lo_w += [(Mr @ (Mw @ Vector(c))).z for c in w.bound_box]
+        bottom = max(bottom, -min(lo_w))
     skip = {o} | set(wheel_objs) | set(o.children_recursive)
 
     _clear(o, {"location", "rotation_euler", "delta_location", "delta_rotation_euler"})
@@ -452,7 +510,7 @@ def drive(args):
         o.delta_location = (0, 0, 0)
         o.delta_rotation_euler = (0, 0, 0)
 
-    # wheels: spin about their own axle (the thinnest bbox axis) by distance / radius
+    # wheels: spin about their own axle (the thinnest bbox axis) by distance / radius; front wheels also steer
     wheels_out = []
     for w in wheel_objs:
         if w.parent is None:
@@ -460,6 +518,39 @@ def drive(args):
             w.parent = o
             w.matrix_parent_inverse = o.matrix_world.inverted()
             w.matrix_world = mw
+    front = _front_wheels(o, wheel_objs, fwd_local)
+    rel = {w: _wheel_in_car(w, o) for w in wheel_objs}   # wheel basis space -> car local space, steering at rest
+    rear = [rel[w] @ w.location for w in wheel_objs if w not in front]
+    steer_names = {}
+    if front:
+        up_n = up_l.normalized()
+        f_n = (fwd_local - up_n * fwd_local.dot(up_n)).normalized()
+        B = Matrix((f_n, up_n.cross(f_n), up_n)).transposed()   # columns: forward, left, up (car local)
+        fpos = [rel[w] @ w.location for w in front]
+        fa = sum((p.dot(f_n) for p in fpos)) / len(fpos)
+        # wheelbase: front axle to the rear wheels' mean (a three-axle truck steers about its rear bogie)
+        wb = (fa - sum(p.dot(f_n) for p in rear) / len(rear)) if rear else 0.0
+        wb *= (Matrix.Diagonal(o.scale) @ f_n).length   # local -> metres (model_prep scales generated cars)
+        if wb < 0.3:
+            dims = [(max(c[i] for c in o.bound_box) - min(c[i] for c in o.bound_box)) * abs(o.scale[i]) for i in range(3)]
+            wb = 0.6 * max(dims)
+        look = 0.5 * wb   # curvature sampled ahead, at the middle of the wheelbase (the car's origin is near it)
+        k = max(1, int(0.12 * fps))
+        ang = _smooth([math.atan(wb * path.turn(s + look)) for s in ss], k)
+        lim = math.radians(35.0)
+        ang = [0.0 if abs(a) < 1e-4 else max(-lim, min(lim, a)) for a in ang]
+        for w in front:
+            st = _steer_empty(o, w, rel[w], B)
+            _clear(st, {"rotation_euler"})
+            st.rotation_mode = 'ZXY'   # steering is the Z channel alone (the empty's Z is the car's up)
+            st.rotation_euler = (0, 0, 0)
+            for i in range(3):
+                _keys(st, "rotation_euler", i, frames if i == 2 else [frames[0]], ang if i == 2 else [0.0],
+                      cycle=loop and i == 2)
+            st[KIND] = "steer"
+            steer_names[w] = st.name
+            rel[w] = _wheel_in_car(w, o)
+    for w in wheel_objs:
         _, wrot0, _ = _rest(w)
         bb = [Vector(c) for c in w.bound_box]
         wsc = w.matrix_world.to_scale()  # world size: a wheel under a scaled car (a generated model) is scaled too
@@ -468,7 +559,7 @@ def drive(args):
         radius = max(0.05, max(d for i, d in enumerate(dims) if i != ax) / 2)
         axle_local = Vector([1.0 if i == ax else 0.0 for i in range(3)])
         # direction the wheel must turn: omega ~ up x forward (in the car's frame)
-        axle_in_car = (w.matrix_parent_inverse.to_3x3() @ wrot0 @ axle_local) if w.parent == o else (rot0.inverted() @ wrot0 @ axle_local)
+        axle_in_car = rel[w].to_3x3() @ wrot0 @ axle_local
         sign = 1.0 if axle_in_car.dot(lat_l) >= 0 else -1.0
         # an Euler order whose FIRST axis is the axle: then spinning is one channel, free of gimbal lock
         w.rotation_mode = ("XYZ", "YXZ", "ZXY")[ax]
@@ -480,7 +571,13 @@ def drive(args):
             else:
                 _keys(w, "rotation_euler", i, [frames[0]], [e0[i]])
         w[KIND] = "wheel"
-        wheels_out.append({"object": w.name, "radius_m": round(radius, 3)})
+        wo = {"object": w.name, "radius_m": round(radius, 3)}
+        if w in steer_names:
+            wo["steer"] = steer_names[w]
+        wheels_out.append(wo)
+    if front:
+        out_steer = {"wheels": [w.name for w in front], "wheelbase_m": round(wb, 2),
+                     "max_deg": round(math.degrees(max(abs(a) for a in ang)), 1)}
 
     o[KIND] = "drive"
     out = {"object": o.name, "path": curve_name, "length_m": round(path.length, 2), "speed_kmh": round(v * 3.6, 1),
@@ -488,6 +585,8 @@ def drive(args):
            "forward_axis": fwd_key, "ground": ground, "eased": ease, "loop": loop, "body": body}
     if wheels_out:
         out["wheels"] = wheels_out
+    if front:
+        out["steering"] = out_steer
     if extended:
         out["scene_end"] = sc.frame_end
     if note:
@@ -797,7 +896,9 @@ def vehicle_rig(args):
     upv[up_i] = up_s
     right_s = 1.0 if fwd.cross(upv)[lat_i] > 0 else -1.0  # forward x up = the vehicle's right, along lat_i
     tag = f"IA Wheel {o.name} "
-    wheels = [w for w in bpy.data.objects if w.name.startswith(tag) and w.parent == o]
+    # our wheels hang off the car, or (front wheels once driven) off its 'IA Steer <wheel>' empty
+    wheels = [w for w in bpy.data.objects if w.name.startswith(tag) and w.parent is not None and
+              (w.parent == o or (w.parent.parent == o and w.parent.name.startswith(STEER)))]
     made = []
     if args.get("wheels", True) and not wheels:
         groups = _wheel_clusters(co, up_i, up_s, fwd_i, lat_i, bottom, H)

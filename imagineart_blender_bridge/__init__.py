@@ -56,6 +56,12 @@ class IAB_Prefs(bpy.types.AddonPreferences):
     exec_policy: bpy.props.EnumProperty(name="Run Python", default="allow", items=POLICY_ITEMS,
                                         description="Whether AI apps may run Python in this Blender. "
                                                     "Its edits are undoable (Ctrl+Z)")
+    exec_mode: bpy.props.EnumProperty(name="Run Python mode", default="guarded",
+                                      items=(("guarded", "Guarded", "Scene code runs; no system commands, network, add-on "
+                                              "installs, preference writes or files outside the project"),
+                                             ("full", "Full", "Any Python (only for trusted agents)"),
+                                             ("off", "Off", "No Python; typed commands still work")),
+                                      description="How much an AI app's Python may do")
     spend_policy: bpy.props.EnumProperty(name="Paid generations", default="allow", items=POLICY_ITEMS,
                                          description="Whether AI apps may start generations that use credits")
     port: bpy.props.IntProperty(name="Bridge port", default=9346, min=1024, max=65535)
@@ -66,7 +72,7 @@ class IAB_Prefs(bpy.types.AddonPreferences):
     def draw(self, context):
         lay = self.layout
         for title, icon, keys in (("Connection", 'LINKED', ("agent_enabled", "auto_connect", "port")),
-                                  ("Permissions", 'LOCKED', ("exec_policy", "spend_policy")),
+                                  ("Permissions", 'LOCKED', ("exec_policy", "exec_mode", "spend_policy")),
                                   ("Viewport", 'IMAGE_BACKGROUND', ("show_gallery",))):
             box = lay.box()
             box.label(text=title, icon=icon)
@@ -810,6 +816,7 @@ class IAB_PT_safety(_Base, bpy.types.Panel):
         p = link.prefs()
         col = self.layout.column()
         col.prop(p, "exec_policy")
+        col.prop(p, "exec_mode")
         col.prop(p, "spend_policy")
 
 
