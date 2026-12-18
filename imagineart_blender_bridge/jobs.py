@@ -393,7 +393,16 @@ def _collect(job, feature, out):
             if len(ext) > 6:
                 ext = ext_default
             name = f"{feature['id'].replace('.', '_')}_{job['id']}_{n}{ext}"
-            job["files"].append(download(u, os.path.join(job["outdir"], feature["group"], name)))
+            dest = os.path.join(job["outdir"], feature["group"], name)
+            job["files"].append(download(u, dest))
+            # ImagineArt can say a 3D job is complete while its address still serves the preview PNG for a few
+            # minutes (B-49): a .glb that is not glTF is fetched again until the model is there.
+            for _ in range(40 if ext.lower() == ".glb" else 0):
+                with open(dest, "rb") as fh:
+                    if fh.read(4) == b"glTF" or job.get("_stop"):
+                        break
+                time.sleep(15)
+                download(u, dest)
         tp = feature["output"].get("thumb")
         tu = _get(out, tp) if tp else None
         if isinstance(tu, str) and tu.startswith("http"):
