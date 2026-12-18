@@ -178,10 +178,24 @@ def _measure():
     facades = []
     for o in rest:
         a, b = info[o]
+        if _not_facade(o):  # cutout cards, generated models (cars, props), crowd copies never get lit windows
+            continue
         if b.z - a.z >= 2.5 or (b.z - a.z) >= 0.6 * max(b.x - a.x, b.y - a.y):
             facades.append(o)
     ground_z = min((info[o][1].z for o in ground), default=lo.z)
     return dict(meshes=meshes, ground=ground, facades=facades, lo=clo, hi=chi, extent=extent, ground_z=ground_z)
+
+
+def _not_facade(o):
+    """Cards (upright image planes that track the camera), generated 3D models and crowd copies are not buildings."""
+    if o.name.startswith(("ImagineArt cutout", "IA Crowd", "IA Look")):
+        return True
+    if any(c.type in ('LOCKED_TRACK', 'TRACK_TO', 'DAMPED_TRACK') for c in o.constraints):
+        return True
+    if any(c.name.startswith(("ImagineArt scene pieces", "IA Crowd")) for c in o.users_collection):
+        return True
+    # a generated model is a building (lit windows) only when it is tall; cars and props are not
+    return any(c.name.startswith("ImagineArt 3D model") for c in o.users_collection) and o.dimensions.z < 8.0
 
 
 def _camera_yaw(target):
