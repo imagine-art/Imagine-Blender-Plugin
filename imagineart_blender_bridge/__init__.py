@@ -774,6 +774,7 @@ class IAB_OT_run_setup(bpy.types.Operator):
         if cmd:
             import shlex
             argv = shlex.split(cmd, posix=os.name != "nt")
+            argv = [a[1:-1] if len(a) > 1 and a[0] == a[-1] == '"' else a for a in argv]  # Windows split keeps the quotes
         else:
             npx = platform_util.find_tool("npx")
             if not npx:
