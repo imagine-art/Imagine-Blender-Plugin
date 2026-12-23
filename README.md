@@ -10,7 +10,13 @@
 </p>
 
 <p align="center">
-  <b>v0.18.0</b> · Blender 4.2+ · macOS, Windows, Linux · <a href="LICENSE">GPL-3.0-or-later</a> · <a href="CHANGELOG.md">Changelog</a>
+  <b>v0.18.0</b> · Blender 4.2+ · macOS, Windows, Linux · Open source (<a href="LICENSE">GPL-3.0-or-later</a>) · <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <a href="https://cdn-imagine.vyro.ai/imagine-static-pages/plugins/downloads/imagineart_blender_bridge-0.18.0.zip"><img src="https://img.shields.io/badge/Download-v0.18.0%20.zip-8C3FFE?style=for-the-badge&logo=blender&logoColor=white" alt="Download v0.18.0"></a>
+  &nbsp;
+  <a href="../../releases"><img src="https://img.shields.io/badge/All-releases-30363d?style=for-the-badge&logo=github&logoColor=white" alt="All releases"></a>
 </p>
 
 ![The ImagineArt sidebar and the Generations gallery in a Blender scene](docs/screenshots/overview.jpg)
@@ -47,8 +53,8 @@ your AI app afterwards. Until 0.1.0 is released, use `imagineart-blender-mcp@nex
 
 ### By hand
 
-1. Download the zip ([0.18.0](https://cdn-imagine.vyro.ai/imagine-static-pages/plugins/downloads/imagineart_blender_bridge-0.18.0.zip)), or build
-   it from this repo with `./package.sh`.
+1. Download the zip ([0.18.0](https://cdn-imagine.vyro.ai/imagine-static-pages/plugins/downloads/imagineart_blender_bridge-0.18.0.zip),
+   also on the [Releases](../../releases) page), or build it from this repo with `./package.sh`.
 2. In Blender: **Edit > Preferences > Get Extensions**, then the menu at the top right > **Install from Disk…**, and
    pick the zip.
 3. **Preferences > System > Network:** turn on **Allow Online Access**. Blender blocks every add-on connection
@@ -167,6 +173,19 @@ the layout, light and camera were set up in Blender.</sub>
 
 **Edit > Preferences > Add-ons > ImagineArt for Blender:** Let AI apps use Blender, Run Python, Python safety,
 Paid generations, Connect when Blender starts, the bridge port, and the Generations button in the viewport.
+
+## Open source
+
+The plugin is open source, so you can change it to fit your work:
+
+- **Fix or add something for yourself:** fork this repo, change the code in `imagineart_blender_bridge/`, build the zip
+  with `./package.sh` and install it in Blender like the release.
+- **Share it back:** open a pull request. Bug fixes, new features and docs are all welcome. [CONTRIBUTING.md](CONTRIBUTING.md)
+  explains the code layout, how to test, and the few rules (Blender opens no port, bpy only on the main thread).
+- **Found a problem?** Open an issue with the bug report template.
+
+The connector your AI app talks to, [`imagineart-blender-mcp`](https://www.npmjs.com/package/imagineart-blender-mcp),
+is MIT-licensed on npm.
 
 ## Development
 
