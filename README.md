@@ -66,8 +66,6 @@ your AI app afterwards. Until 0.1.0 is released, use `imagineart-blender-mcp@nex
 
 ### Generate
 
-<img src="docs/screenshots/sidebar.jpg" width="300" align="right" alt="The ImagineArt sidebar">
-
 | Group | What you get |
 |---|---|
 | **Image** | An image from a prompt, optionally from the viewport, the camera view or a file. Also enhance and remove background |
@@ -84,9 +82,12 @@ and extra fields, and the **cost** of a run, measured from your last one (Imagin
 Results are saved beside your `.blend` in `imagineart/<kind>/` and linked relatively, so the project still works
 after you move it. Nothing is ever overwritten.
 
-<br clear="right">
-
-<p align="center"><img src="docs/screenshots/model-picker.jpg" width="320" alt="The model picker"></p>
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%"><img src="docs/screenshots/sidebar.jpg" width="300" alt="The ImagineArt sidebar"><br><sub>The ImagineArt sidebar (N panel)</sub></td>
+    <td align="center" valign="top" width="50%"><img src="docs/screenshots/model-picker.jpg" width="300" alt="The model picker"><br><sub>The model picker, with search</sub></td>
+  </tr>
+</table>
 
 ### Generations gallery
 
@@ -134,8 +135,12 @@ With the MCP server, an agent gets typed commands for everything above, plus:
 
 The full tool list is in the MCP server's README.
 
-<p align="center"><img src="docs/screenshots/scene-built-with-the-plugin.jpg" alt="A scene built in Blender from ImagineArt generations"><br>
-<sub>Built in Blender with the plugin: a generated sky and backdrop, cutout trees and a walking person, and a cobblestone texture.</sub></p>
+### Made with it
+
+![Six scenes built in Blender with the plugin](docs/screenshots/scenes.jpg)
+
+<sub>Rendered in Blender. The models, textures, skies and backdrops are ImagineArt generations placed by the plugin;
+the layout, light and camera were set up in Blender.</sub>
 
 ## Safety and privacy
 
