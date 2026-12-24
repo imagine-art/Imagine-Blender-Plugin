@@ -1,0 +1,18 @@
+name: PR impact & contributor check
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pr-impact-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  oss-pr-bot:
+    uses: imagine-art/.github/.github/workflows/oss-pr-bot.yml@main
+    secrets: inherit
