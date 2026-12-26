@@ -20,6 +20,7 @@ from .providers import ProviderError, data_uri, download
 jobs = {}  # id -> job dict (newest last by insertion)
 _done = queue.Queue()  # job ids finished off-thread, waiting for import on the main thread
 _lock = threading.Lock()
+_history_lock = threading.Lock()  # workers and the main thread save: one writer of history.json.tmp at a time
 HISTORY_MAX = 200
 
 
@@ -58,15 +59,16 @@ def _history_file():
 
 
 def _save_history():
-    try:
-        os.makedirs(link.state_dir(), exist_ok=True)
-        keep = [{k: v for k, v in j.items() if not k.startswith("_")} for j in list(jobs.values())[-HISTORY_MAX:]]
-        tmp = _history_file() + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(keep, f, indent=1, default=str)
-        os.replace(tmp, _history_file())
-    except OSError:
-        pass
+    with _history_lock:
+        try:
+            os.makedirs(link.state_dir(), exist_ok=True)
+            keep = [{k: v for k, v in j.items() if not k.startswith("_")} for j in list(jobs.values())[-HISTORY_MAX:]]
+            tmp = _history_file() + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(keep, f, indent=1, default=str)
+            os.replace(tmp, _history_file())
+        except OSError:
+            pass
 
 
 def load_history():
