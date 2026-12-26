@@ -389,6 +389,8 @@ class IAB_OT_generate(bpy.types.Operator):
 def _launch(s, f):
     """Start the sidebar's generation from the scene's settings. Returns the job id."""
     knobs = f.get("knobs", {})
+    inp = f.get("inputs", {})
+    takes_image = bool(inp.get("image") or inp.get("images"))  # the panel hides the fields a feature doesn't take
     params = {}
     for k, prop in (("aspect", "aspect"), ("duration", "duration"), ("negative", "negative")):
         v = getattr(s, prop).strip()
@@ -409,12 +411,13 @@ def _launch(s, f):
         mine = _m3d_user_settings(s, f)
         if mine:
             params["settings"] = {**(params.get("settings") or {}), **mine}
-    files = [bpy.path.abspath(s.image_file)] if s.source == "file" and s.image_file else []
-    src = s.source if s.source in ("viewport", "camera") else None
+    files = [bpy.path.abspath(s.image_file)] if takes_image and s.source == "file" and s.image_file else []
+    src = s.source if takes_image and s.source in ("viewport", "camera") else None
     mode = f.get("import")
     place = ({"tile": s.tile_m} if mode == "material" else {"height": s.height_m} if mode == "cutout"
              else {"distance": s.distance_m} if mode == "backdrop" else None)
-    jid = jobs.start(s.feature, s.prompt.strip(), files, src, params, origin="user", place=place)
+    prompt = s.prompt.strip() if inp.get("prompt") else ""
+    jid = jobs.start(s.feature, prompt, files, src, params, origin="user", place=place)
     safety.log("generate", "spend", True, f"{f['label']} started", "user")
     return jid
 
@@ -879,7 +882,8 @@ def _blocker(context, f):
         b = account.state["balance"] or {}
         if f.get("premium") and "free" in str(b.get("plan") or "").lower():
             return "Needs a paid ImagineArt plan"
-    if inp.get("prompt") and not inp.get("image_required") and not s.prompt.strip() and s.source == "none":
+    source = s.source if inp.get("image") or inp.get("images") else "none"
+    if inp.get("prompt") and not inp.get("image_required") and not s.prompt.strip() and source == "none":
         return "Write a prompt"
     if inp.get("image_required") and s.source == "none":
         return "Needs an input image"
