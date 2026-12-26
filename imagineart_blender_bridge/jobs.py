@@ -245,7 +245,8 @@ def start(feature_id, prompt="", image_files=(), source=None, params=None, origi
            "endpoint": feature["endpoint"], "prompt": prompt, "inputs": [os.path.basename(i) for i in images],
            "status": "queued", "origin": origin, "created": time.time(), "files": [], "imported": [],
            "outdir": output_dir(), "error": None, "_on_done": on_done, "_stop": False, "place": place,
-           "input_paths": list(images), "params": dict(params or {}), **(extra or {})}  # input_paths: for Retry
+           "input_paths": list(images), "params": dict(params or {}), "_thread": True,  # input_paths: for Retry
+           **(extra or {})}  # _thread: live in this session (never saved), so resume() leaves it alone
     with _lock:
         jobs[jid] = job
     job["service"] = "ImagineArt"
@@ -640,7 +641,7 @@ def start_external(label, prompt="", service="ImagineArt", tool="", origin="agen
     jid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     jobs[jid] = {"id": jid, "feature": "", "label": label, "group": "", "endpoint": f"{service}:{tool}", "prompt": prompt,
                  "inputs": [], "status": "generating", "origin": origin, "created": time.time(), "files": [],
-                 "imported": [], "outdir": output_dir(), "error": None, "service": service}
+                 "imported": [], "outdir": output_dir(), "error": None, "service": service, "_thread": True}
     _save_history()
     return jid
 
