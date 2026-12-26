@@ -72,6 +72,10 @@ def download(url, path, max_bytes=512 * 1024 * 1024, timeout=600):
                 os.remove(tmp)
                 raise ProviderError(f"download over {max_bytes} bytes: {url}")
             f.write(chunk)
+        size = r.headers.get("Content-Length")
+    if size and n < int(size):  # read(amt) ends quietly when the connection drops
+        os.remove(tmp)
+        raise ProviderError(f"download cut off at {n} of {size} bytes: {url.split('?')[0]}")
     os.replace(tmp, path)
     return path
 
