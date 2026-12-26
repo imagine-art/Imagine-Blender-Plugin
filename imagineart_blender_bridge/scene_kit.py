@@ -239,10 +239,10 @@ def _surface_from_albedo(nt, tag, col, bsdf, tile, x, y, rough=(0.92, 0.42), bum
 
 def _assign(mat, obs):
     for o in obs:
-        if o.material_slots:
-            o.material_slots[0].material = mat
-        else:
+        if not o.material_slots:
             o.data.materials.append(mat)
+        for slot in o.material_slots:  # faces in the other slots would keep their old material
+            slot.material = mat
 
 
 def _meshes(objects):
