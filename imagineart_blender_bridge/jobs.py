@@ -454,7 +454,10 @@ def _collect(job, feature, out):
                 ext = ext_default
             name = f"{feature['id'].replace('.', '_')}_{job['id']}_{n}{ext}"
             dest = os.path.join(job["outdir"], feature["group"], name)
-            job["files"].append(download(u, dest))
+            if not os.path.exists(dest):  # a resumed job may have it: only complete downloads get this name
+                download(u, dest)
+            if dest not in job["files"]:
+                job["files"].append(dest)
             # ImagineArt can say a 3D job is complete while its address still serves the preview PNG for a few
             # minutes (B-49): a .glb that is not glTF is fetched again until the model is there.
             for _ in range(40 if ext.lower() == ".glb" else 0):
