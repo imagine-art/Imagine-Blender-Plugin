@@ -462,6 +462,7 @@ def _collect(job, feature, out):
                     if fh.read(4) == b"glTF" or job.get("_stop"):
                         break
                 time.sleep(15)
+                os.remove(dest)  # download never overwrites; this one is not a model
                 download(u, dest)
         tp = feature["output"].get("thumb")
         tu = _get(out, tp) if tp else None
