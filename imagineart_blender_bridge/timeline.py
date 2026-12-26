@@ -327,7 +327,7 @@ def beats(args):
     period = fps * 60.0 / a["bpm"]
     data = {"strip": st.name if st else None, "file": path, "bpm": a["bpm"], "fps": fps, "frames": frames,
             "times": times, "bars": [frames[i] for i in bars], "period_frames": round(period, 3),
-            "confidence": a["confidence"]}
+            "confidence": a["confidence"], "fixed_bpm": args.get("bpm")}
     sc[BEATS_KEY] = json.dumps(data)
     res = {"sound": st.name if st else os.path.basename(path), "bpm": a["bpm"], "confidence": a["confidence"],
            "beats": len(frames), "bars": len(bars), "beat_every_frames": round(period, 2),
@@ -344,7 +344,7 @@ def _beat_data(sc, need=True):
     raw = sc.get(BEATS_KEY)
     data = json.loads(raw) if raw else None
     if data and abs(data.get("fps", 0) - _fps(sc)) > 1e-6:
-        beats({"sound": data.get("strip") or data.get("file"), "markers": any(
+        beats({"sound": data.get("strip") or data.get("file"), "bpm": data.get("fixed_bpm"), "markers": any(
             m.name.startswith(BEAT_PREFIX) for m in sc.timeline_markers)})
         data = json.loads(sc[BEATS_KEY])
     if data is None and need:
