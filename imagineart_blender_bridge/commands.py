@@ -12,13 +12,25 @@ import os
 import re
 
 import bpy
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 GEOM = {'MESH', 'CURVE', 'FONT', 'SURFACE', 'META'}
 
 
 def r(v, n=4):
     return [round(float(x), n) for x in v]
+
+
+def _rotation_deg(o):
+    """Degrees, XYZ Euler. rotation_euler is stale unless it is the object's rotation mode (glTF imports aren't)."""
+    if o.rotation_mode == 'QUATERNION':
+        e = o.rotation_quaternion.to_euler()
+    elif o.rotation_mode == 'AXIS_ANGLE':
+        angle, *axis = o.rotation_axis_angle
+        e = Quaternion(axis, angle).to_euler()
+    else:
+        e = o.rotation_euler
+    return r([math.degrees(a) for a in e], 3)
 
 
 def _bounds(o):
@@ -111,7 +123,7 @@ def object_detail(args):
         "name": o.name, "type": o.type, "data": o.data.name if o.data else None,
         "parent": o.parent.name if o.parent else None, "children": [c.name for c in o.children][:100],
         "collections": [c.name for c in o.users_collection],
-        "location": r(o.location), "rotation_deg": r([math.degrees(a) for a in o.rotation_euler], 3),
+        "location": r(o.location), "rotation_deg": _rotation_deg(o),
         "scale": r(o.scale), "world_location": r(o.matrix_world.translation), "bounds": _bounds(o),
         "dimensions": r(o.dimensions), "visible": o.visible_get(), "hide_render": o.hide_render,
         "modifiers": [{"name": m.name, "type": m.type, "render": m.show_render} for m in getattr(o, "modifiers", [])],
@@ -454,7 +466,7 @@ def transform(args):
             v = [float(sc)] * 3 if isinstance(sc, (int, float)) else _vec3(sc, "scale")
             o.scale = [a * b for a, b in zip(o.scale, v)] if rel else v
         out.append({"name": o.name, "location": [round(x, 4) for x in o.location],
-                    "rotation_deg": [round(math.degrees(x), 3) for x in o.rotation_euler], "scale": [round(x, 4) for x in o.scale]})
+                    "rotation_deg": _rotation_deg(o), "scale": [round(x, 4) for x in o.scale]})
     return {"objects": out}
 
 
@@ -651,10 +663,16 @@ def set_frame_range(args):
     if args.get("end") is not None:
         sc.frame_end = int(args["end"])
     if args.get("fps") is not None:
-        sc.render.fps = int(args["fps"])
+        fps = float(args["fps"])
+        if not fps > 0:
+            raise ValueError(f"fps must be above 0, not {args['fps']}")
+        # Blender's rate is fps / fps_base: a base left over from an NTSC file (1.001) would skew the new rate
+        sc.render.fps = max(1, round(fps))
+        sc.render.fps_base = sc.render.fps / fps
     if args.get("current") is not None:
         sc.frame_set(int(args["current"]))
-    return {"start": sc.frame_start, "end": sc.frame_end, "fps": sc.render.fps, "current": sc.frame_current}
+    return {"start": sc.frame_start, "end": sc.frame_end, "fps": round(sc.render.fps / sc.render.fps_base, 3),
+            "current": sc.frame_current}
 
 
 COMMANDS = {
