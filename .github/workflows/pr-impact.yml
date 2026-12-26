@@ -1,18 +1,31 @@
 name: PR impact & contributor check
+run-name: PR impact ${{ inputs.number || github.event.workflow_run.head_sha }}
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["PR impact request"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: PR number to check for a missing impact label
+        type: string
+        required: true
+      dry_run:
+        description: Preview only, without changing labels
+        type: boolean
+        default: true
 
 permissions:
+  contents: read
   pull-requests: write
   issues: write
 
 concurrency:
-  group: pr-impact-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: impact-${{ inputs.number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
 
 jobs:
   oss-pr-bot:
-    uses: imagine-art/.github/.github/workflows/oss-pr-bot.yml@main
-    secrets: inherit
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'))
+    uses: imagine-art/.github/.github/workflows/oss-pr-bot.yml@2fa1db1a066800d1c0803ecd35e51411aebd40c0
