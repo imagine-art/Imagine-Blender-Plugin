@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 
 import bpy
+from mathutils import Matrix
 
 STUD = 0.28  # metres per Roblox stud (create.roblox.com/docs/physics/units)
 TMP_SCENE = "IA Export tmp"
@@ -574,6 +575,11 @@ def export_scene(args):
         if total and total_tris > total * 1.02:
             warnings.append(f"{total_tris} triangles total, over the {total} budget")
         size_scene = _bbox(objs)
+        if fmt in ("gltf", "usd") and scale != 1.0:  # fbx and stl pass it to the exporter as global_scale
+            grow = Matrix.Scale(scale, 4)
+            for ob in objs:
+                ob.matrix_world = grow @ ob.matrix_world
+            tmp.view_layers[0].update()
 
         warnings += _run_exporter(p, fmt, path, tmp, objs, compression)
         if not os.path.exists(path):
