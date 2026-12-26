@@ -606,6 +606,8 @@ def _walk_one(o, pts, speed, start, phase, bob=True, sway=True, ground=True, for
     path = Path(_densify(_fillet(pts, 1.0), 0.25))
     loc0, rot0, bottom = _rest(o)
     card = _is_card(o)
+    if not card and o.rotation_mode in {'QUATERNION', 'AXIS_ANGLE'}:
+        o.rotation_mode = 'XYZ'
     _clear(o, {"location"} | (set() if card else {"rotation_euler"}))
     T = path.length / speed if until is None else max(0.0, (until - start) / fps)
     n = int(math.ceil(T * fps))
