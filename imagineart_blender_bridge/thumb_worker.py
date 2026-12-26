@@ -58,10 +58,11 @@ def _video(t):
     scene = bpy.context.scene
     ed = scene.sequence_editor_create()
     strips = ed.strips if hasattr(ed, "strips") else ed.sequences  # an empty collection is falsy
-    strip = strips.new_movie("v", t["src"], 1, 1)
     k = SIZE / max(w, h)
     r = scene.render
     r.resolution_x, r.resolution_y, r.resolution_percentage = max(1, round(w * k)), max(1, round(h * k)), 100
+    # the default fit keeps the video's own pixel size, which would leave only its centre in this small frame
+    strip = strips.new_movie("v", t["src"], 1, 1, fit_method='FIT')
     r.use_sequencer = True
     r.image_settings.file_format = 'PNG'
     scene.view_settings.view_transform = 'Standard'
@@ -69,6 +70,7 @@ def _video(t):
     scene.frame_set(max(1, int(strip.frame_final_duration // 3)))
     r.filepath = t["out"]
     bpy.ops.render.render(write_still=True)
+    strips.remove(strip)  # the next video in this run must not show this one behind it
 
 
 IMPORTERS = {
