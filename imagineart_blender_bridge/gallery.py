@@ -1138,7 +1138,9 @@ class IAB_OT_gallery_action(bpy.types.Operator):
                 safety.log("generate", "spend", True, f"{f['label']} from {it['label']}", "user")
                 flash(f"{f['label']} started")
             elif self.action == "again":
-                jobs.start(j["feature"], j.get("prompt", ""), [], None, None, origin="user")
+                sizes = {k: v for k, v in (j.get("place") or {}).items() if k in ("tile", "height", "distance")}
+                jobs.start(j["feature"], j.get("prompt", ""), [], None, j.get("params") or None, origin="user",
+                           place=sizes or None)
                 flash(f"{j.get('label', 'Generation')} started again")
             elif self.action == "copy_prompt":
                 context.window_manager.clipboard = j.get("prompt", "")
