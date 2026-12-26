@@ -23,6 +23,7 @@ the inputs it replaced are stored on the material, so re-running is idempotent a
 """
 import json
 import math
+import re
 
 import bpy
 from mathutils import Matrix, Quaternion, Vector
@@ -69,9 +70,10 @@ def _obj(name):
 
 
 def kind_from_text(text):
-    t = f" {(text or '').lower()} "
+    words_in = re.findall(r"[\w'-]+", (text or "").lower())  # "a red car." names a car too
+    t = f" {' '.join(words_in)} "
     for k, words in WORDS.items():
-        if any(f" {w} " in t or f" {w}s " in t or f" {w}," in t for w in words):
+        if any(f" {w} " in t or f" {w}s " in t for w in words):
             return k
     return None
 
