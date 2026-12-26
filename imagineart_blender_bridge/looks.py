@@ -285,6 +285,7 @@ def _unsplice(owner, nt, kind):
     """Remove this kind's nodes and relink the original sources. Returns True if anything was there."""
     had = _key(kind) in owner.keys()
     gone = [n for n in nt.nodes if n.name.startswith(f"{TAG} {kind} ")]
+    _unsplice_weather(owner, nt, kind, {n.name for n in gone})
     for n in gone:
         nt.nodes.remove(n)
     for to_n, to_s, fr_n, fr_s in json.loads(owner.get(_key(kind), "[]")):
@@ -298,6 +299,31 @@ def _unsplice(owner, nt, kind):
     if had:
         del owner[_key(kind)]
     return had or bool(gone)
+
+
+def _unsplice_weather(owner, nt, kind, gone):
+    """Weathering added after a look reads from the look's nodes: move it back to the original sources."""
+    weather = json.loads(owner.get("ia_weather_src", "{}"))
+    originals = {e[1]: e for e in json.loads(owner.get(_key(kind), "[]"))}
+    for ch, ident in (("color", "Base Color"), ("roughness", "Roughness")):
+        src = weather.get(ch)
+        if not src or src[0] not in gone or ident not in originals:
+            continue
+        to_n, _, fr_n, fr_s = originals[ident]
+        fn = nt.nodes.get(fr_n) if fr_n else None
+        fs = _sock(fn.outputs, fr_s) if fn is not None else None
+        for link in list(_sock(nt.nodes[src[0]].outputs, src[1]).links):
+            ts = link.to_socket
+            if link.to_node.name in gone:
+                continue
+            nt.links.remove(link)
+            if fs is not None:
+                nt.links.new(fs, ts)
+            else:  # a plain colour or value: copy it from the Principled socket
+                ts.default_value = _sock(nt.nodes[to_n].inputs, ident).default_value
+        weather[ch] = [fr_n, fr_s] if fs is not None else None
+    if weather:
+        owner["ia_weather_src"] = json.dumps(weather)
 
 
 def _upstream_image(sock, depth=0):
