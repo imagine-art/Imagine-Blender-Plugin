@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """macOS, Windows and Linux in one place: open a file, show it in the file browser."""
 import os
+import re
 import subprocess
 import sys
 
@@ -46,7 +47,8 @@ def find_tool(name):
                                        os.path.join(os.environ.get("APPDATA", ""), "npm")])
     nvm = os.path.join(home, ".nvm", "versions", "node")
     if os.path.isdir(nvm):
-        places += [os.path.join(nvm, v, "bin") for v in sorted(os.listdir(nvm), reverse=True)]
+        newest = sorted(os.listdir(nvm), key=lambda v: [int(n) for n in re.findall(r"\d+", v)], reverse=True)
+        places += [os.path.join(nvm, v, "bin") for v in newest]
     for d in places:
         f = os.path.join(d, exe)
         if os.path.isfile(f):
