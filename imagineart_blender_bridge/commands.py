@@ -625,10 +625,12 @@ def keyframe(args):
     import math
     o = _obj(args["object"])
     prop = args["property"]
+    if prop == "rotation_euler" and o.rotation_mode in {'QUATERNION', 'AXIS_ANGLE'}:  # glTF imports: Euler keys do nothing
+        o.rotation_mode = 'XYZ'
     if args.get("value") is not None:
         v = args["value"]
-        if prop == "rotation_euler" and isinstance(v, (list, tuple)):
-            v = [math.radians(x) for x in v]  # degrees in, like the other tools
+        if prop == "rotation_euler":  # degrees in, like the other tools
+            v = [math.radians(x) for x in v] if isinstance(v, (list, tuple)) else math.radians(v)
         if args.get("index") is not None:
             getattr(o, prop)[int(args["index"])] = v
         else:
