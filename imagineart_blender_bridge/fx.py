@@ -881,7 +881,24 @@ def _rest_restore(o):
     if vg is not None:
         o.vertex_groups.remove(vg)
     if st:
-        _clear_keys(o, ("location", "rotation_euler", "rotation_quaternion"))
+        if st.get("keyed", True):  # scenes saved by older versions have no flag
+            act = st.get("action")
+            if act is None:
+                _clear_keys(o, ("location", "rotation_euler", "rotation_quaternion"))
+            else:  # physics keyed a copy: hand the object its own animation back
+                work = o.animation_data.action if o.animation_data else None
+                ad = o.animation_data_create()
+                ad.action = act
+                if st.get("slot") in act.slots:
+                    ad.action_slot = act.slots[st["slot"]]
+                if work is not None and work != act and work.users == 0:
+                    bpy.data.actions.remove(work)
+        if st.get("parent") is not None:
+            o.parent = st["parent"]
+            o.parent_type = st["parent_type"]
+            o.parent_bone = st["parent_bone"]
+            v = st["parent_inverse"]
+            o.matrix_parent_inverse = Matrix([v[0:4], v[4:8], v[8:12], v[12:16]])
         o.rotation_mode = st["mode"]
         o.matrix_basis = Matrix([st["m"][0:4], st["m"][4:8], st["m"][8:12], st["m"][12:16]])
         o.hide_render = bool(st.get("hide_render", False))
@@ -892,8 +909,29 @@ def _rest_restore(o):
 def _rest_save(o):
     if o.get(PREST):
         return
-    o[PREST] = {"m": [x for row in o.matrix_basis for x in row], "mode": o.rotation_mode,
-                "hide_render": o.hide_render, "hide_viewport": o.hide_viewport}
+    st = {"m": [x for row in o.matrix_basis for x in row], "mode": o.rotation_mode,
+          "hide_render": o.hide_render, "hide_viewport": o.hide_viewport, "keyed": False}
+    if o.parent is not None:
+        st.update(parent=o.parent, parent_type=o.parent_type, parent_bone=o.parent_bone,
+                  parent_inverse=[x for row in o.matrix_parent_inverse for x in row])
+    o[PREST] = st
+
+
+def _own_keys(o):
+    """Before physics writes keys: work on a copy, so the object's own animation survives for _rest_restore."""
+    st = o.get(PREST)
+    if st is None or st["keyed"]:
+        return
+    ad = o.animation_data
+    if ad and ad.action:
+        st["action"] = ad.action
+        slot = ad.action_slot.identifier if ad.action_slot else None
+        if slot:
+            st["slot"] = slot
+        ad.action = ad.action.copy()
+        if slot:
+            ad.action_slot = ad.action.slots[slot]
+    st["keyed"] = True
 
 
 def _remove_chunks(src_names=None):
@@ -1074,6 +1112,10 @@ def _physics_rigid(sc, objs, cols, args, start, end, fracture):
             m = float(mass) / (len(bodies) / max(1, len(objs))) if fracture else float(mass)
         _rb_add(b, 'ACTIVE', 'CONVEX_HULL', m)
     fps = _fps()
+    bake = args.get("bake", True)
+    if bake or imp is not None:
+        for b in bodies:
+            _own_keys(b)
     if imp is not None:  # an initial velocity: animated (kinematic) for one frame along the impulse, then released
         # (Bullet takes the body's velocity at release only after two animated frames)
         fr = [start, start + 1, start + 2]
@@ -1086,7 +1128,6 @@ def _physics_rigid(sc, objs, cols, args, start, end, fracture):
             _keys(b, "rigid_body.kinematic", 0, fr + [start + 3], [1, 1, 1, 0], 'CONSTANT')
     rbw.point_cache.frame_start = int(start)
     rbw.point_cache.frame_end = int(end)
-    bake = args.get("bake", True)
     frames = list(range(int(start), int(end) + 1))
     track = {}
     sc.frame_set(int(start))
@@ -1158,7 +1199,8 @@ def _pin_group(o, pin):
 def _physics_cloth(sc, objs, cols, args, start, end):
     t0 = time.time()
     drop = args.get("drop")
-    h = float(drop.get("height", 0.0)) if isinstance(drop, dict) else 0.0
+    h = float(drop.get("height", 0.0)) if isinstance(drop, dict) else (float(drop) if isinstance(drop, (int, float))
+                                                                       and not isinstance(drop, bool) else 0.0)
     notes = []
     for c in cols:
         _rest_save(c)
@@ -1255,6 +1297,7 @@ def physics(args):
     _remove_chunks(src)
     for o in objs + cols:
         _rest_restore(o)
+    bpy.context.view_layer.update()  # a re-run reads world positions right after the parents come back
     w = bpy.data.objects.get(f"{PTAG} Wind")
     if w is not None:
         bpy.data.objects.remove(w, do_unlink=True)
