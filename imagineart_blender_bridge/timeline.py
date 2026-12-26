@@ -419,7 +419,7 @@ def sequence(args):
         sc.render.resolution_x, sc.render.resolution_y = cine.ASPECTS[a]
         sc.render.pixel_aspect_x = sc.render.pixel_aspect_y = 1.0
     if args.get("fps"):
-        sc.render.fps, sc.render.fps_base = int(args["fps"]), 1.0
+        cine._set_fps(sc, args["fps"])
     fps = _fps(sc)
     for i, s in enumerate(shots):   # validate before anything is deleted
         rig = str(s.get("rig", "static")).lower().replace("-", "_").replace(" ", "_")

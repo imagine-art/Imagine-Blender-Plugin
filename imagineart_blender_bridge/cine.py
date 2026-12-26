@@ -122,6 +122,15 @@ def _moving(objs):
     return False
 
 
+def _set_fps(sc, fps):
+    """Blender's rate is fps / fps_base: 29.97 is 30 over 1.001."""
+    fps = float(fps)
+    if not fps > 0:
+        raise ValueError(f"fps must be above 0, not {fps:g}")
+    sc.render.fps = max(1, round(fps))
+    sc.render.fps_base = sc.render.fps / fps
+
+
 # ---------------- camera maths ----------------
 def _tans(cam_data, lens=None):
     """tan(half FOV) horizontally and vertically for the scene's render size (honours sensor_fit)."""
@@ -362,7 +371,7 @@ def shot(args):
         sc.render.resolution_x, sc.render.resolution_y = ASPECTS[args["aspect"]]
         sc.render.pixel_aspect_x = sc.render.pixel_aspect_y = 1.0
     if args.get("fps"):
-        sc.render.fps, sc.render.fps_base = int(args["fps"]), 1.0
+        _set_fps(sc, args["fps"])
     fps = sc.render.fps / sc.render.fps_base
     start = int(args.get("start", sc.frame_start))
     n_frames = max(2, int(round(float(args.get("duration_s", 6)) * fps)))
