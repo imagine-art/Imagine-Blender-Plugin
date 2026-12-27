@@ -132,6 +132,14 @@ FILE_WRITE_FUNCS = {  # module -> {function: indices of path args that get writt
                "copymode": (1,), "copystat": (1,), "chown": (0,), "make_archive": (0,), "unpack_archive": (1,)},
 }
 KW_PATHS = {0: ("path", "src", "name", "base_name", "filename"), 1: ("dst", "extract_dir")}
+# Path args that get READ by a copy, link or archive call: (position, keyword). A copy is how a script could take a
+# file out of a credentials folder into temp and then open it there, so these sources get the same secret check as
+# open(). make_archive takes its folder as root_dir (third positional argument).
+FILE_READ_ARGS = {
+    "os": {"link": ((0, "src"),), "symlink": ((0, "src"),)},
+    "shutil": {"copy": ((0, "src"),), "copy2": ((0, "src"),), "copyfile": ((0, "src"),), "copytree": ((0, "src"),),
+               "make_archive": ((2, "root_dir"),), "unpack_archive": ((0, "filename"),)},
+}
 SECRET_DIRS = ("~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.config/gh", "~/.docker", "~/.kube",
                "~/Library/Keychains", "~/.git-credentials", "~/.npmrc", "~/.pypirc")
 WRITER_OP = re.compile(r"(export|save|write|bake|render_frame|snapshot)", re.I)
@@ -507,6 +515,13 @@ class _Check(ast.NodeVisitor):
                         p = _str(node.args[i]) if len(node.args) > i else None
                         if p is not None and not path_ok(p, self.project_dir):
                             self.bad(node, f"{mod}.{fn} on {p!r}: outside the blend's folder and temp")
+                if fn and fn in FILE_READ_ARGS.get(mod, {}):
+                    for i, kw in FILE_READ_ARGS[mod][fn]:
+                        arg = node.args[i] if len(node.args) > i else next((k.value for k in node.keywords
+                                                                            if k.arg == kw), None)
+                        p = _str(arg) if arg is not None else None
+                        if p is not None and _secret(p):
+                            self.bad(node, f"{mod}.{fn} reads {p!r}, a credentials folder")
                 if path.startswith("bpy.ops.") and WRITER_OP.search(path[8:]):
                     for k in node.keywords:
                         p = _str(k.value)
@@ -612,12 +627,18 @@ class _Proxy(types.ModuleType):
 def _runtime(project_dir):
     """The restricted builtins table for one guarded run."""
     def checked(mod, fn, real, idx):
+        reads = FILE_READ_ARGS.get(mod, {}).get(fn, ())
+
         def w(*a, **k):
             for i in idx:
                 p = a[i] if len(a) > i else next((k[n] for n in KW_PATHS[i] if n in k), None)
                 if p is not None and not isinstance(p, int) and not path_ok(p, project_dir):
                     raise _Refused(f"guarded mode: {mod}.{fn} on {os.fspath(p)!r} is outside the blend's folder "
                                    f"and temp ({', '.join(allowed_roots(project_dir))})")
+            for i, kw in reads:  # the source of a copy, link or archive is read like open() reads
+                p = a[i] if len(a) > i else k.get(kw)
+                if p is not None and not isinstance(p, int) and _secret(p):
+                    raise _Refused(f"guarded mode: {mod}.{fn} reads {os.fspath(p)!r}, a credentials folder")
             return real(*a, **k)
         w.__name__ = fn
         return w
