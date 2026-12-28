@@ -215,7 +215,7 @@ def _noise(nt, tag, coords, scale, lo, hi, to_lo, to_hi, x, y, detail=2.0, smoot
         mr.interpolation_type = 'SMOOTHSTEP'
     mr.inputs["From Min"].default_value, mr.inputs["From Max"].default_value = lo, hi
     mr.inputs["To Min"].default_value, mr.inputs["To Max"].default_value = to_lo, to_hi
-    nt.links.new(nz.outputs["Factor"], mr.inputs["Value"])
+    nt.links.new(nz.outputs[0], mr.inputs["Value"])  # "Fac" before Blender 5, "Factor" since
     return mr.outputs["Result"]
 
 

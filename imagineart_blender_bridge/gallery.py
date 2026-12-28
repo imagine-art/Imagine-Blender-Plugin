@@ -811,7 +811,7 @@ def place(item, target=None, location=None, face_index=-1, height=None, toward=N
         return scene_kit.add_sound(f, None, item["label"])
     if k == "environment":
         return {"did": "world", "made": jobs._set_world_hdri(f)}
-    if mode in ("material", "backdrop", "cutout"):
+    if mode in ("material", "facade", "backdrop", "cutout", "cutout_video"):
         return _place_piece(item, ob, location, height)
     if k in ("image", "video") and ob is not None and ob.type == 'CAMERA':
         return {"did": "camera_reference", "camera": ob.name, "slot": _camera_reference(ob, f, k == "video")}
@@ -855,18 +855,20 @@ def place(item, target=None, location=None, face_index=-1, height=None, toward=N
 
 def _place_piece(item, ob, location, height):
     """Material, backdrop and cutout results do the same thing from the gallery as when they were made:
-    a tiling material on the mesh, a plate filling the camera view, a card standing up and facing the camera."""
+    a tiling material or a facade on the mesh, a plate filling the camera view, a card (a picture or a green-screen
+    video) standing up and facing the camera."""
     from . import scene_kit
     mode, f, label = item["mode"], item["file"], item["label"]
     made = dict((jobs.jobs.get(item["id"]) or {}).get("place") or {})
-    if mode == "material":
+    if mode in ("material", "facade"):
         if ob is not None and ob.type == 'MESH':
             targets = [ob.name]
         else:
             targets = [o.name for o in bpy.context.selected_objects if o.type == 'MESH']
         if not targets:
             raise ValueError("drop it on a mesh, or select meshes and choose Add to the scene")
-        return scene_kit.build("material", f, {"targets": targets, "tile": made.get("tile") or 1.0}, label)
+        tile = made.get("tile") or (1.0 if mode == "material" else None)  # a facade has its own default
+        return scene_kit.build(mode, f, {"targets": targets, "tile": tile}, label)
     if mode == "backdrop":
         cam = ob if ob is not None and ob.type == 'CAMERA' else bpy.context.scene.camera
         if cam is None:
@@ -878,7 +880,7 @@ def _place_piece(item, ob, location, height):
         location = [(b[0].x + b[1].x) / 2, (b[0].y + b[1].y) / 2, b[1].z] if b else list(ob.location)
     if location is None:
         location = list(bpy.context.scene.cursor.location)
-    return scene_kit.build("cutout", f, {"location": list(location), "height": height or made.get("height") or 1.7}, label)
+    return scene_kit.build(mode, f, {"location": list(location), "height": height or made.get("height") or 1.7}, label)
 
 
 def find_item(item_id):
