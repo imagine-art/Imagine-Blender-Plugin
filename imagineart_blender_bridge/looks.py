@@ -685,6 +685,7 @@ def _fog(w, density, colour, aniso, m, coll):
     me.from_pydata(v, [], f)
     me.update()
     mat = bpy.data.materials.new(f"{TAG} Fog")
+    mat.use_nodes = True  # off in Blender 4.x, where a new material has no node tree without it
     nt = mat.node_tree
     for n in list(nt.nodes):
         nt.nodes.remove(n)
