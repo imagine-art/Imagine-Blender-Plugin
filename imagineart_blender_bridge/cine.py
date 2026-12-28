@@ -602,6 +602,14 @@ def shot(args):
 
 
 # ---------------- frame_check ----------------
+def _hero_small(width, height, min_pct=None):
+    """width and height: shares of the frame. A slim hero (a standing person, a tower) covers little area in a good shot,
+    so a third of the frame's height or width is enough too, unless the caller asked for an area."""
+    if min_pct is None:
+        return width * height < 0.08 and max(width, height) < 1 / 3
+    return width * height * 100 < float(min_pct)
+
+
 def _is_card(o):
     """A cutout card, whatever it was renamed to: an upright image plane that tracks the camera, or one the plugin
     placed in its scene pieces collection. Crowd copies count as one subject each only when asked for."""
@@ -687,7 +695,8 @@ def _shot_targets(cam):
 
 def frame_check(args):
     """args: {camera?, objects?: [names], frames?: [..] | {samples: n} (5), min_pct?: 0.5, heroes?: [names]
-    (default: the shot target), hero_min_pct?: 8, mode?: "strict" | "shot" (default: shot for a subject that moves
+    (default: the shot target), hero_min_pct?: % of the frame's area (default: 8, or a third of its height or width,
+    so a standing person passes), mode?: "strict" | "shot" (default: shot for a subject that moves
     or when the camera moves, else strict), min_seen?: 0.25, hero_seen?: 0.9}. Subjects (objects passed, heroes,
     "ImagineArt cutout*", "Car*") are checked for off-frame, cut off, too small, hidden; every visible mesh in frame
     for floating/buried. strict: every sampled frame must pass. shot: a subject may pass through the frame; it is
@@ -699,7 +708,8 @@ def frame_check(args):
     if mode not in ("auto", "strict", "shot"):
         raise ValueError("mode must be strict, shot, or left out (auto)")
     min_pct = float(args.get("min_pct", 0.5))
-    hero_min = float(args.get("hero_min_pct", 8.0))
+    hero_pct = args.get("hero_min_pct")
+    hero_min = 8.0 if hero_pct is None else float(hero_pct)
     min_seen = float(args.get("min_seen", 0.25))
     hero_seen = float(args.get("hero_seen", 0.9))
     # a film cut with timeline markers (timeline.sequence) switches cameras: unless one was named, judge every frame
@@ -803,7 +813,8 @@ def frame_check(args):
                                            f"{o.name} runs off the {'/'.join(edges) or 'near'} edge: move it inward "
                                            f"or pull the camera back (lower shot fill)"))
                     need = hero_min if o.name in heroes else min_pct
-                    if pct < need:
+                    small = _hero_small(cx1 - cx0, cy1 - cy0, hero_pct) if o.name in heroes else pct < need
+                    if small:
                         k = math.sqrt(need / max(pct, 1e-3))
                         mv = depth - depth / k
                         ev[o.name].append(("hero_too_small" if o.name in heroes else "too_small", f,
