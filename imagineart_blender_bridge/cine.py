@@ -316,8 +316,13 @@ def _overlap(pts, pos, aim, th, tv):
     return max(0.0, w) * max(0.0, h) / 4
 
 
+def _see_through(o):
+    """Fog boxes and falling rain or snow: in the picture, but nothing that hides a subject or carries it."""
+    return o.name.startswith(("IA Look", "IA FX"))
+
+
 def _first_hit(sc, dg, org, end, skip):
-    """Distance and name of the first surface from org toward end that is not in skip, or None."""
+    """Distance and name of the first surface from org toward end that is not in skip or see-through, or None."""
     dvec = end - org
     dist = dvec.length
     if dist < 1e-6:
@@ -329,7 +334,7 @@ def _first_hit(sc, dg, org, end, skip):
         if not ok:
             return None
         gone = (loc - org).length
-        if hit is not None and hit.name not in skip:
+        if hit is not None and hit.name not in skip and not _see_through(hit):
             return gone, hit.name
         o = loc + dvec * 0.02
         gone += 0.02
@@ -615,7 +620,7 @@ def _is_card(o):
 
 def _not_surface(o):
     """Fog boxes, helpers and cards are not ground to stand on."""
-    if o.name.startswith(("IA Look", "ImagineArt cutout", "IA Crowd")) or o.hide_render:
+    if _see_through(o) or o.name.startswith(("ImagineArt cutout", "IA Crowd")) or o.hide_render:
         return True
     if o.display_type in {'BOUNDS', 'WIRE'}:
         return True
@@ -818,12 +823,10 @@ def frame_check(args):
                         if v.z <= clip or not (0 <= v.x <= 1 and 0 <= v.y <= 1):
                             continue
                         seen += 1
-                        dvec = p - cpos
-                        dist = dvec.length
-                        ok, _loc, _n, _i, hit, _m = sc.ray_cast(dg, cpos, dvec.normalized(), distance=dist - 0.02)
-                        if ok and hit is not None and hit.name not in selfnames:
+                        hit = _first_hit(sc, dg, cpos, p, selfnames)
+                        if hit is not None and hit[0] < (p - cpos).length - 0.02:
                             hidden += 1
-                            by[hit.name] = by.get(hit.name, 0) + 1
+                            by[hit[1]] = by.get(hit[1], 0) + 1
                     frac = hidden / seen if seen else 0.0
                     limit = 0.3 if o.name in heroes else 0.5
                     if frac >= limit:
@@ -1061,7 +1064,7 @@ def place_in_view(args):
                     ok, loc, nrm, _i, hit, _m = sc.ray_cast(dg, o_, Vector((0, 0, -1)), distance=6.0)
                     if not ok:
                         break
-                    if hit is not None and hit.name not in skip_down:
+                    if hit is not None and hit.name not in skip_down and not _see_through(hit):
                         if nrm.z > 0.7 and abs(loc.z - road) < 1.0:
                             gz = loc.z
                         break
