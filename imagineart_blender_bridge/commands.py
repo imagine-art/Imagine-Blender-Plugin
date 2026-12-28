@@ -462,8 +462,14 @@ def set_material(args):
     """args: {objects: [names], material?: existing name to assign, color?, metallic?, roughness?, emission?: {color, strength},
     alpha?, name?, slot?: index}: builds (or edits) a Principled material and assigns it."""
     mats = []
-    for n in args["objects"]:
-        o = _obj(n)
+    obs = [_obj(n) for n in args["objects"]]
+    slot = args.get("slot")
+    if slot is not None:
+        for o in obs:  # check every object first, so a wrong index changes nothing
+            n = len(o.material_slots)
+            if not -n <= slot < max(n, 1):  # slot 0 of an object without slots is added below
+                raise ValueError(f"{o.name} has no material slot {slot}: it has {n}, numbered from 0")
+    for o in obs:
         if not hasattr(o.data, "materials"):
             raise TypeError(f"{o.name} ({o.type}) cannot hold materials")
         if args.get("material"):
@@ -484,11 +490,8 @@ def set_material(args):
             if e:
                 b.inputs["Emission Color"].default_value = _color(e.get("color", "#ffffff"))
                 b.inputs["Emission Strength"].default_value = float(e.get("strength", 1.0))
-        slot = args.get("slot")
-        if slot is not None and slot < len(o.material_slots):
-            o.material_slots[slot].material = m
-        elif o.material_slots:
-            o.material_slots[0].material = m
+        if o.material_slots:
+            o.material_slots[slot or 0].material = m
         else:
             o.data.materials.append(m)
         mats.append({"object": o.name, "material": m.name})
