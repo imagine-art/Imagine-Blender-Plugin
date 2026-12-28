@@ -127,7 +127,7 @@ def _extend_end(end):
 
 
 def _ground(o_skip, p, fallback):
-    """Height of the surface under p (ray straight down), skipping the moving objects themselves."""
+    """Height of the surface under p (ray straight down), skipping the moving objects themselves, fog and weather."""
     sc = bpy.context.scene
     dg = bpy.context.evaluated_depsgraph_get()
     origin = Vector((p.x, p.y, p.z + 50.0))
@@ -135,7 +135,7 @@ def _ground(o_skip, p, fallback):
         hit, loc, _n, _i, ob, _m = sc.ray_cast(dg, origin, Vector((0, 0, -1)), distance=500.0)
         if not hit:
             return fallback
-        if ob is not None and (ob.original in o_skip or ob.original.name.startswith("IA Path ")):
+        if ob is not None and (ob.original in o_skip or ob.original.name.startswith(("IA Path ", "IA Look", "IA FX"))):
             origin = loc - Vector((0, 0, 1e-3))
             continue
         return loc.z

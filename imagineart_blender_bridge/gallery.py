@@ -767,9 +767,10 @@ def _ground_point(loc, objs):
     """The surface under `loc` (ignoring the new objects): where a model should stand."""
     sc = bpy.context.scene
     dg = bpy.context.evaluated_depsgraph_get()
-    skip = set(objs)
+    # fog boxes and falling rain or snow are nothing to stand on
+    skip = set(objs) | {o.name for o in sc.objects if o.name.startswith(("IA Look", "IA FX"))}
     origin = Vector((loc.x, loc.y, loc.z + 50.0))
-    for _ in range(8):
+    for _ in range(32):
         hit, p, _n, _i, ob, _m = sc.ray_cast(dg, origin, Vector((0, 0, -1)), distance=500.0)
         if not hit:
             return loc
