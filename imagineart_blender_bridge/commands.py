@@ -545,8 +545,8 @@ def add_object(args):
 
 
 def add_light(args):
-    """args: {type: point|sun|spot|area, name?, location?, rotation_deg?, energy? (W; sun: strength), color?, size?,
-    look_at?: [x,y,z]}"""
+    """args: {type: point|sun|spot|area, name?, location?, rotation_deg?, energy? (W; sun: strength), color?,
+    size? (metres across; sun: angle in degrees), look_at?: [x,y,z]}"""
     import math
     t = args.get("type", "point").upper()
     d = bpy.data.lights.new(args.get("name") or f"{t.title()} light", t)
@@ -554,8 +554,14 @@ def add_light(args):
         d.energy = float(args["energy"])
     if args.get("color") is not None:
         d.color = _color(args["color"])[:3]
-    if args.get("size") is not None and hasattr(d, "size"):
-        d.size = float(args["size"])
+    if args.get("size") is not None:
+        size = float(args["size"])
+        if t == "AREA":
+            d.size = size
+        elif t == "SUN":
+            d.angle = math.radians(size)
+        else:
+            d.shadow_soft_size = size / 2  # a radius
     o = bpy.data.objects.new(d.name, d)
     (bpy.context.collection or bpy.context.scene.collection).objects.link(o)
     o.location = _vec3(args.get("location"), "location") or (0, 0, 3)
