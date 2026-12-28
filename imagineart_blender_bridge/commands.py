@@ -567,9 +567,13 @@ def add_light(args):
 
 
 def _aim(o, target):
-    from mathutils import Vector
-    d = Vector(_vec3(target, "look_at")) - o.location
-    o.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+    from mathutils import Matrix, Vector
+    bpy.context.view_layer.update()  # matrix_world does not know a location that was set just now
+    place, _rot, scale = o.matrix_world.decompose()
+    turn = (Vector(_vec3(target, "look_at")) - place).to_track_quat('-Z', 'Y')
+    keep = o.location.copy()
+    o.matrix_world = Matrix.LocRotScale(place, turn, scale)  # for every rotation mode, and under a parent
+    o.location = keep
 
 
 def set_camera(args):
