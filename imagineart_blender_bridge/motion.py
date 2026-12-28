@@ -383,6 +383,8 @@ def drive(args):
     if args.get("path"):
         raw, closed = _curve_points(args["path"])
         loop = loop or closed
+        if loop and (raw[-1] - raw[0]).length > 1e-6:
+            raw.append(raw[0].copy())  # the evaluated mesh has no repeated first point: close the lap
         poly = _densify(raw, 0.25)
         curve_name = args["path"]
     else:
