@@ -707,6 +707,17 @@ def _lamp_box(mb, x, y, z, toward):
     mb.box(ex - 0.3, ey - 0.15, z + 5.7, ex + 0.3, ey + 0.15, z + 5.85, "metal")
 
 
+def _block_width(city, avenue, block, pavement):
+    """The width of the blocks beside the avenue: `block`, or what fits in a small city."""
+    room = (city - avenue) / 2
+    if block * 0.5 < room:
+        return block
+    if room < 2 * pavement + 9.0:  # the pavements, and a lot between them
+        raise ValueError(f"a city must be at least {avenue + 4 * pavement + 18:.0f} m wide (got {city:g}): make it larger, "
+                         "or use kind street")
+    return room
+
+
 def _urban(kind, coll, size, rng, style, kits, mats, density, facades=()):
     """Shared by city and street: blocks (pavement slab, BSP lots, buildings), roads, markings, street furniture.
     Buildings: kit models when they keep their texel density; facade blocks (generated facades on box masses) when
@@ -724,6 +735,7 @@ def _urban(kind, coll, size, rng, style, kits, mats, density, facades=()):
         hmin, hmax = style.get("heights", [12.0, 150.0])
         profile = style.get("height_profile", "tall_centre")
         # blocks along x: outward from the avenue at x = 0
+        bx = _block_width(W, aw, bx, pave)
         xs = []
         x = aw / 2
         while x + bx * 0.5 < hw:
