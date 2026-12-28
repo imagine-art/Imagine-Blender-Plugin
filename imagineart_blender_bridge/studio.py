@@ -351,6 +351,7 @@ def playblast():
     im = r.image_settings
     media = getattr(im, "media_type", None)  # Blender 5: pick VIDEO before FFMPEG is offered
     keep = (r.filepath, im.file_format, r.resolution_percentage, r.use_file_extension)
+    colour = (im.color_mode, im.color_depth)  # picking a video format changes these
     frame = sc.frame_current
     ff = r.ffmpeg
     keep_ff = (ff.format, ff.codec, ff.constant_rate_factor, ff.audio_codec)
@@ -367,6 +368,7 @@ def playblast():
         if media is not None:
             im.media_type = media
         r.filepath, im.file_format, r.resolution_percentage, r.use_file_extension = keep
+        im.color_mode, im.color_depth = colour
         sc.frame_set(frame)
         ff.format, ff.codec, ff.constant_rate_factor, ff.audio_codec = keep_ff
     got = sorted(glob.glob(stem + "*.mp4"), key=os.path.getmtime)

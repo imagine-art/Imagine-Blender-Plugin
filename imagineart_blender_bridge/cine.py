@@ -1274,12 +1274,25 @@ class _Keep:
     def __init__(self):
         self.saved, self.seen = [], set()
 
-    def set(self, owner, attr, value):
+    def keep(self, owner, attr):
         k = (owner.as_pointer() if hasattr(owner, "as_pointer") else id(owner), attr)
         if k not in self.seen:
             self.seen.add(k)
             self.saved.append((owner, attr, getattr(owner, attr)))
+
+    def set(self, owner, attr, value):
+        self.keep(owner, attr)
         setattr(owner, attr, value)
+
+    def keep_output(self, sc):
+        """Remember the whole output format before any of it changes: picking another file type also changes the colour
+        mode and depth. They go back in this order, because the file type decides which values the rest can have."""
+        im, ff = sc.render.image_settings, sc.render.ffmpeg
+        for owner, attrs in ((im, ("media_type", "file_format", "color_mode", "color_depth", "exr_codec")),
+                             (ff, ("format", "codec", "constant_rate_factor", "audio_codec"))):
+            for attr in attrs:
+                if hasattr(owner, attr):
+                    self.keep(owner, attr)
 
     def restore(self):
         for owner, attr, v in self.saved:
@@ -1310,6 +1323,7 @@ def _use_eevee(k, sc, samples):
 
 
 def _still_png(k, sc):
+    k.keep_output(sc)
     im = sc.render.image_settings
     if hasattr(im, "media_type"):
         k.set(im, "media_type", 'IMAGE')
@@ -1521,6 +1535,7 @@ def render_video(args):
     frame0 = sc.frame_current
     t0 = time.time()
     try:
+        k.keep_output(sc)
         if quality == "draft":
             _use_eevee(k, sc, args.get("samples", 16))
         elif args.get("samples"):
