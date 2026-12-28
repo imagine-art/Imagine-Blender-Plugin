@@ -26,6 +26,7 @@ import time
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 try:
     from bpy_extras import anim_utils as _anim
@@ -990,13 +991,50 @@ def _rb_world(sc, start, end):
     return rbw, made
 
 
-def _collider_shape(o):
+def _hull_blocks(o, bodies):
+    """True when the convex hull of o is in a place where o itself is open, and a body would notice: the body starts
+    inside the hull (a room, a studio sweep: Bullet throws it out), or has the hull's lid under it instead of the
+    real surface (a valley, a bowl)."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = o.evaluated_get(dg)
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(ev.to_mesh())
+        ev.to_mesh_clear()
+        bm.transform(o.matrix_world)
+        real = BVHTree.FromBMesh(bm)
+        bmesh.ops.delete(bm, geom=list(bm.edges), context='EDGES_FACES')  # keeps the vertices
+        if len(bm.verts) < 4:
+            return False
+        bmesh.ops.convex_hull(bm, input=list(bm.verts))
+        hull = BVHTree.FromBMesh(bm)
+    finally:
+        bm.free()
+    up, down = Vector((0, 0, 1)), Vector((0, 0, -1))
+    for b in bodies:
+        pts = [b.matrix_world @ Vector(c) for c in b.bound_box]
+        mid = sum(pts, Vector()) / len(pts)
+        gap = 0.25 * max(b.dimensions)
+        for p in [mid] + [mid + (q - mid) * 0.9 for q in pts]:
+            lid = hull.ray_cast(p, down)[0]
+            if lid is None:
+                continue
+            if hull.ray_cast(p, up)[0] is not None:
+                return True
+            floor = real.ray_cast(p, down)[0]
+            if floor is not None and lid.z - floor.z > gap:
+                return True
+    return False
+
+
+def _collider_shape(o, bodies=()):
     """A flat ground keeps its exact mesh; a solid (plinth, table, rock) collides as its convex hull, which
-    Bullet handles far more robustly than a triangle mesh (no tunnelling, no bounce-off on landing)."""
+    Bullet handles far more robustly than a triangle mesh (no tunnelling, no bounce-off on landing). A hollow
+    collider that the bodies start in, or fall into, keeps its exact mesh too: its hull would be solid there."""
     d = sorted(o.dimensions)
     if d[0] < 0.02 * max(d[2], 1e-6) or len(o.data.vertices) > 200000:
         return 'MESH'
-    return 'CONVEX_HULL'
+    return 'MESH' if _hull_blocks(o, bodies) else 'CONVEX_HULL'
 
 
 def _rb_add(o, kind, shape, mass=None):
@@ -1064,7 +1102,7 @@ def _physics_rigid(sc, objs, cols, args, start, end, fracture):
     cshape = str(args.get("collider_shape", "auto")).upper()
     for c in cols:
         _rest_save(c)
-        _rb_add(c, 'PASSIVE', _collider_shape(c) if cshape == "AUTO" else cshape)
+        _rb_add(c, 'PASSIVE', _collider_shape(c, bodies) if cshape == "AUTO" else cshape)
     mass = args.get("mass")
     for b in bodies:
         if b.rotation_mode != 'XYZ':
