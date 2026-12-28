@@ -837,13 +837,13 @@ def place(item, target=None, location=None, face_index=-1, height=None, toward=N
         if ground and k == "model":
             loc = _ground_point(loc, objs)
         _move_to(objs, loc)
+    if scaled and location is None:
+        jobs.place_beside_scene(objs)
     if name and k == "model" and objs:
         roots = [n for n in objs if bpy.data.objects[n].parent is None or bpy.data.objects[n].parent.name not in objs]
         if len(roots) == 1:
             bpy.data.objects[roots[0]].name = name
             objs = [bpy.data.objects[name].name if n == roots[0] else n for n in objs]
-    elif scaled:
-        jobs.place_beside_scene(objs)
     for o in bpy.context.selected_objects:
         o.select_set(False)
     for n in objs:
