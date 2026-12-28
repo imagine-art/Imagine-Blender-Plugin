@@ -656,18 +656,26 @@ def finish_external(jid, files, mode="auto", place=None, error=None):
         _save_history()
         return job
     m = mode if mode != "auto" else mode_for(files[0])
-    files = [adopt(f, GROUP_OF.get(m, "tools")) for f in files]
-    job.update(files=files, mode=m, group=GROUP_OF.get(m, "tools"))
-    if place is False:
-        job["imported"] = []
-    elif place:
-        from . import gallery
-        first = {"id": jid, "label": job["label"], "kind": KIND.get(m, "file"), "mode": m, "file": files[0]}
-        r = gallery.place(first, place.get("target"), place.get("location"), -1, place.get("height"), **_place_opts(place))
-        job["placed"] = r
-        job["imported"] = r.get("objects") or []
-    else:
-        job["imported"] = import_media(files, m, job["label"], jid[-6:])
+    try:
+        files = [adopt(f, GROUP_OF.get(m, "tools")) for f in files]
+        job.update(files=files, mode=m, group=GROUP_OF.get(m, "tools"))
+        if place is False:
+            job["imported"] = []
+        elif place:
+            from . import gallery
+            first = {"id": jid, "label": job["label"], "kind": KIND.get(m, "file"), "mode": m, "file": files[0]}
+            r = gallery.place(first, place.get("target"), place.get("location"), -1, place.get("height"), **_place_opts(place))
+            job["placed"] = r
+            job["imported"] = r.get("objects") or []
+        else:
+            job["imported"] = import_media(files, m, job["label"], jid[-6:])
+    except Exception as e:  # end the job here too, or its card says "generating" for good
+        job["error"] = f"{type(e).__name__}: {e}"
+        phase(job, "import failed")
+        link.event("job_failed", job=jid, feature=job["endpoint"], status="import failed", files=job.get("files"),
+                   error=job["error"])
+        _save_history()
+        raise
     phase(job, "done")
     link.event("job_done", job=jid, feature=job["endpoint"], status="done", imported=job["imported"], files=files,
                placed=job.get("placed"))
