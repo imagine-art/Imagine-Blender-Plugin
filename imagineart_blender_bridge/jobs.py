@@ -535,7 +535,8 @@ def place_beside_scene(names, gap=0.5):
     if not new:
         return
     bpy.context.view_layer.update()
-    others = [o for o in bpy.context.scene.objects if o not in new and o.visible_get()]
+    others = [o for o in bpy.context.scene.objects if o not in new and o.visible_get()
+              and not o.name.startswith(("IA Look", "IA FX"))]  # fog and rain reach far past the scene
     nb, ob = _world_bounds(new), _world_bounds(others)
     if nb is None:
         return
