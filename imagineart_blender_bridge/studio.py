@@ -593,7 +593,8 @@ def _draw_strip(box, s):
     x, y, w, h = box
     th, tw = h, h * _camera_aspect()
     cx = x
-    items = [("live", None)] + [(jid, jid) for jid in S["renders"]]
+    # newest first: what does not fit is the oldest, which the Generations gallery still has
+    items = [("live", None)] + [(jid, jid) for jid in reversed(S["renders"])]
     for key, jid in items:
         t = (cx, y, tw, th)
         if cx + tw > x + w:
