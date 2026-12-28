@@ -174,7 +174,9 @@ def _measure():
     sc = bpy.context.scene
     bpy.context.view_layer.update()  # bound boxes and matrices are stale in a script until this
     cam = sc.camera
-    meshes = [o for o in sc.objects if o.type == 'MESH' and not _is_ours(o) and o.visible_get() and not o.hide_render
+    meshes = [o for o in sc.objects if o.type == 'MESH' and not _is_ours(o)
+              and not o.name.startswith("IA FX")  # rain and fog banks reach below the street: no part of the set
+              and o.visible_get() and not o.hide_render
               and not (cam is not None and o.parent == cam)]  # skip camera-parented backdrop plates
     info = {o: _wbounds(o) for o in meshes}
     if not info:
