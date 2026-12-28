@@ -530,9 +530,8 @@ def _textures(kind, tex):
 # ---------------- anchors ----------------
 def _anchor(coll, kind, name, at, points=None, look_at=None):
     full = f"IA Anchor {name}"
-    old = bpy.data.objects.get(full)
-    if old:
-        bpy.data.objects.remove(old, do_unlink=True)
+    if bpy.data.objects.get(full):  # another kind has one too (camera_spot): that one keeps the short name
+        full = f"IA Anchor {kind} {name}"
     e = bpy.data.objects.new(full, None)
     e.empty_display_type = 'SINGLE_ARROW' if look_at else ('CIRCLE' if points else 'PLAIN_AXES')
     e.empty_display_size = 1.0
@@ -1689,12 +1688,16 @@ def scatter(args):
 
 
 def env_anchors(args):
-    """args: {kind?}. Every "IA Anchor <name>" in the scene: kind, location, points (lines), look_at (camera spots)."""
+    """args: {kind?}. Every "IA Anchor <name>" in the scene: kind, location, points (lines), look_at (camera spots).
+    When two kinds have an anchor of the same name, the later one is listed as "<kind> <name>"."""
     kind = args.get("kind")
     out = {}
     for o in bpy.data.objects:
         if o.get("ia_anchor") and (not kind or o.get("ia_env") == kind):
-            out[o["ia_anchor"]] = _anchor_info(o)
+            name = o["ia_anchor"]
+            if not kind and o.name == f"IA Anchor {o.get('ia_env')} {name}":
+                name = f"{o['ia_env']} {name}"
+            out[name] = _anchor_info(o)
     return {"anchors": out, "count": len(out)}
 
 
