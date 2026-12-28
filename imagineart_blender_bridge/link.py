@@ -110,10 +110,10 @@ def _reader(port, token, info):
                     with _lock:
                         queued = _outbox[:]
                         del _outbox[:]
-                    for q in queued:
-                        if not send(q):
+                    for i, q in enumerate(queued):
+                        if not send(q):  # the link is down again: this one and all after it wait for the next welcome
                             with _lock:
-                                _outbox.insert(0, q)
+                                _outbox[:0] = queued[i:]
                             break
                 elif t == "ia":
                     from .providers import imagineart
