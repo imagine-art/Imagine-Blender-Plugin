@@ -218,9 +218,6 @@ def import_asset(args):
         raise FileNotFoundError(f"not an existing absolute path: {path}")
     ext = os.path.splitext(path)[1].lower()
     stem = os.path.splitext(os.path.basename(path))[0]
-    sc = bpy.context.scene
-    coll = bpy.data.collections.new(args.get("collection") or f"Imported {stem}")
-    sc.collection.children.link(coll)
     before = set(bpy.data.objects)
     if ext == ".blend":
         with bpy.data.libraries.load(path, link=False) as (src, dst):
@@ -234,6 +231,8 @@ def import_asset(args):
         new = [o for o in bpy.data.objects if o not in before]
     else:
         raise ValueError(f"unsupported file type {ext}; supported: .blend {' '.join(sorted(IMPORTERS))}")
+    coll = bpy.data.collections.new(args.get("collection") or f"Imported {stem}")  # now that there is something for it
+    bpy.context.scene.collection.children.link(coll)
     for o in new:
         for c in list(o.users_collection):
             c.objects.unlink(o)
@@ -597,13 +596,11 @@ def set_camera(args):
 
 
 def delete(args):
-    """args: {objects: [names]}"""
-    gone = []
-    for n in args["objects"]:
-        o = _obj(n)
+    """args: {objects: [names]}. All of them, or none when a name is wrong."""
+    found = {n: _obj(n) for n in args["objects"]}
+    for o in found.values():
         bpy.data.objects.remove(o, do_unlink=True)
-        gone.append(n)
-    return {"deleted": gone}
+    return {"deleted": list(found)}
 
 
 def select(args):
