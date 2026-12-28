@@ -1014,6 +1014,7 @@ def _meter_render(long_side=96, samples=4):
     import numpy as np
     sc = bpy.context.scene
     r, ims, eev = sc.render, sc.render.image_settings, sc.eevee
+    media = getattr(ims, "media_type", None)  # Blender 5: OpenEXR is offered only when this is IMAGE
     saved = dict(engine=r.engine, x=r.resolution_x, y=r.resolution_y, pct=r.resolution_percentage, fp=r.filepath,
                  fmt=ims.file_format, depth=ims.color_depth, mode=ims.color_mode, taa=eev.taa_render_samples,
                  mb=r.use_motion_blur, comp=r.use_compositing, seq=r.use_sequencer, border=r.use_border)
@@ -1024,9 +1025,14 @@ def _meter_render(long_side=96, samples=4):
     os.close(fd)
     img = None
     try:
-        r.engine = 'BLENDER_EEVEE'
+        try:
+            r.engine = 'BLENDER_EEVEE'
+        except TypeError:  # its name in Blender 4.2 to 4.5
+            r.engine = 'BLENDER_EEVEE_NEXT'
         r.resolution_x, r.resolution_y, r.resolution_percentage = w, h, 100
         r.use_motion_blur = r.use_compositing = r.use_sequencer = r.use_border = False
+        if media is not None:
+            ims.media_type = 'IMAGE'
         ims.file_format = 'OPEN_EXR'
         ims.color_mode = 'RGB'
         ims.color_depth = '16'
@@ -1048,6 +1054,8 @@ def _meter_render(long_side=96, samples=4):
         r.engine = saved["engine"]
         r.resolution_x, r.resolution_y, r.resolution_percentage = saved["x"], saved["y"], saved["pct"]
         r.filepath = saved["fp"]
+        if media is not None:
+            ims.media_type = media
         ims.file_format = saved["fmt"]
         ims.color_mode = saved["mode"]
         try:
