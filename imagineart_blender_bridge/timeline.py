@@ -780,6 +780,7 @@ def on_beats(args):
         if old and prop not in recs:
             raise ValueError(f"{o.name}.{prop} is already animated; pulse another property (scale, emission), or "
                              f"parent {o.name} to an empty and pulse that")
+        pulsed = {fc.array_index for fc in old}
         for fc in old:
             cb.fcurves.remove(fc)
         if prop == "rotation_euler" and o.rotation_mode in {'QUATERNION', 'AXIS_ANGLE'}:
@@ -787,7 +788,10 @@ def on_beats(args):
             o.rotation_mode = 'XYZ'
             o.rotation_euler = eul
         cur = list(getattr(o, prop))
-        base = recs[prop]["base"] if prop in recs else cur
+        base = list(cur)
+        if prop in recs:  # only the axes the last pulse keyed go back to rest: the object may have been moved since
+            for i in pulsed:
+                base[i] = recs[prop]["base"][i]
         setattr(o, prop, base)
         if prop == "scale":
             peakv = [b * (1 + amount) for b in base]
