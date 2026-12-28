@@ -83,6 +83,13 @@ def _vec(v, n, what, default=None):
     return out
 
 
+def _area_size(v, default):
+    """The size of an area in metres; [x, y] keeps the usual height."""
+    if isinstance(v, (list, tuple)) and len(v) == 2:
+        v = [*v, default[2]]
+    return Vector(_vec(v, 3, "area.size", default))
+
+
 def _fps():
     r = bpy.context.scene.render
     return r.fps / (r.fps_base or 1.0)
@@ -458,7 +465,7 @@ def _box(kind, args, cam, key, coll):
         lo, hi = _bounds()
         c = Vector(_vec(area.get("center"), 3, "area.center", list((lo + hi) / 2)))
         dflt = {"steam": [0.6, 0.6, 2.0], "sparks": [0.2, 0.2, 0.2]}.get(kind, [6.0, 6.0, 4.0])
-        size = Vector(_vec(area.get("size"), 3, "area.size", dflt))
+        size = _area_size(area.get("size"), dflt)
         mode = "area"
     elif cam is not None and kind in BOX:
         (sx, sy, sz, fwd), _ = BOX[kind]
@@ -725,7 +732,7 @@ def _fog_bank(key, args, coll):
         if not isinstance(area, dict):
             raise ValueError("area must be {center: [x, y, z], size: [sx, sy, sz] | number}")
         ext = max(hi.x - lo.x, hi.y - lo.y, 10.0)
-        size = Vector(_vec(area.get("size"), 3, "area.size", [ext, ext, max(2.0, 0.06 * ext)]))
+        size = _area_size(area.get("size"), [ext, ext, max(2.0, 0.06 * ext)])
         c = Vector(_vec(area.get("center"), 3, "area.center", list((lo + hi) / 2)))
         gz = float(args.get("ground", c.z if area.get("center") is not None and len(area["center"]) == 3
                             else _ground_at(Vector((c.x, c.y, hi.z + 1)), lo.z)))
