@@ -363,6 +363,7 @@ def batch(args):
     results, failed = [], None
     for i, cmd, fn, kind, a in plan:
         try:
+            bpy.context.view_layer.update()  # world positions are stale until then, and a call reads what the last one moved
             res = fn(dict(a))
             results.append({"i": i, "cmd": cmd, "ok": True, "result": _clip(res)})
         except Exception as e:  # noqa: BLE001
