@@ -308,16 +308,17 @@ def beats(args):
         lo, hi = st.frame_final_start, st.frame_final_end
     else:
         base, lo, hi = float(sc.frame_start), sc.frame_start, sc.frame_start + a["duration"] * fps
-    frames, times = [], []
-    for t in a["times"]:
+    frames, times, nth = [], [], []
+    for k, t in enumerate(a["times"]):
         f = int(round(base + t * fps))
         if lo <= f < hi and (not frames or f > frames[-1]):
             frames.append(f)
             times.append(t)
+            nth.append(k)  # its place in the file: the phase counts from there, not from the strip's start
     if not frames:
         raise RuntimeError(f"no beats found in {os.path.basename(path)} inside the strip's frames {lo}-{hi}")
     phase = a["downbeat_phase"] % 4
-    bars = [i for i in range(len(frames)) if i % 4 == phase]
+    bars = [i for i, k in enumerate(nth) if k % 4 == phase]
     if args.get("markers", True):
         _markers((BEAT_PREFIX, BAR_PREFIX))
         for i, f in enumerate(frames):
