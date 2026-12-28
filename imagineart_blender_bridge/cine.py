@@ -160,22 +160,23 @@ def _project(pts, pos, aim, th, tv):
     return xs, ys
 
 
-def _metric(pts, pos, aim, th, tv, fill):
+def _metric(pts, pos, aim, th, tv, fill, room=1.0):
     pr = _project(pts, pos, aim, th, tv)
     if pr is None:
         return float("inf")
     xs, ys = pr
     hf, wf = (max(ys) - min(ys)) / 2, (max(xs) - min(xs)) / 2
     edge = max(abs(v) for v in xs + ys)
-    return max(hf / fill, wf / 0.9, edge / 0.97)
+    return max(hf / fill, wf / (0.9 * room), edge / (0.97 * room))
 
 
-def _solve(pts, aim, pos_of, th, tv, fill):
-    """Distance D at which the target fills `fill` of the frame height (width and edges kept inside)."""
+def _solve(pts, aim, pos_of, th, tv, fill, room=1.0):
+    """Distance D at which the target fills `fill` of the frame height (width and edges kept inside `room` of the
+    frame: 1 at a move's closest point, less where it should be further away)."""
     lo, hi = 0.02, 20000.0
     for _ in range(64):
         mid = math.sqrt(lo * hi)
-        if _metric(pts, pos_of(mid), aim(mid) if callable(aim) else aim, th, tv, fill) > 1:
+        if _metric(pts, pos_of(mid), aim(mid) if callable(aim) else aim, th, tv, fill, room) > 1:
             lo = mid
         else:
             hi = mid
@@ -433,6 +434,10 @@ def shot(args):
     else:
         side = 35.0
 
+    # A wide target is held by the frame's width, not its height. That limit has to follow the move too, or a push-in
+    # on a car in a vertical video stands still.
+    closest = max(_rig(rig, s, side, lens_arg, args)["fm"] for s in (0.0, 1.0))
+
     n_keys = 2 if rig == "static" else max(3, min(25, n_frames // 6 + 1))
 
     def plan_key(t, daz=0.0, lm=1.0, low=False):
@@ -452,7 +457,7 @@ def shot(args):
         th, tv = _tans(cd, p["lens"])
         az = math.radians(p["az"])
         hdir = Vector((math.sin(az), -math.cos(az), 0))
-        f_fill = fill * p["fm"]
+        f_fill, room = fill * p["fm"], p["fm"] / closest
         min_z = lo.z + 0.25
         if height_arg is not None and "crane" in p:
             zfix = lo.z + 0.4 + (height_arg - 0.4) * p["crane"]
@@ -477,12 +482,12 @@ def shot(args):
         tr = p.get("track", 0.0) * (0.35 if not moving else 0.12)
         aim_of = lambda dd, a=target_pt, k=tr: a + along * (k * 0.35 * dd)  # noqa: E731
         pos_of = lambda dd, b=base_of, k=tr: b(dd) + along * (k * dd)  # noqa: E731
-        d = dist_arg / p["fm"] if dist_arg else _solve(pts, aim_of, pos_of, th, tv, f_fill)
+        d = dist_arg / p["fm"] if dist_arg else _solve(pts, aim_of, pos_of, th, tv, f_fill, room)
         pos = pos_of(d)
         if zfix is None and pos.z < min_z:  # never under the ground the target stands on
             base_of = lambda dd, a=target_pt, z=min_z: Vector(((a + dd * hdir).x, (a + dd * hdir).y, z))  # noqa
             pos_of = lambda dd, b=base_of, k=tr: b(dd) + along * (k * dd)  # noqa: E731
-            d = dist_arg / p["fm"] if dist_arg else _solve(pts, aim_of, pos_of, th, tv, f_fill)
+            d = dist_arg / p["fm"] if dist_arg else _solve(pts, aim_of, pos_of, th, tv, f_fill, room)
             pos = pos_of(d)
         return dict(f=f, pos=pos, aim=aim_of(d), lens=p["lens"], d=d, fill=f_fill, th=th, tv=tv)
 
