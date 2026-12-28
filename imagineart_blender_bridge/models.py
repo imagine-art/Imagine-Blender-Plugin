@@ -626,20 +626,12 @@ def _surface_under(o, bottom):
     """(z, what) of the surface under the model, ignoring itself, its parts, cards and look helpers; with nothing
     below (an empty scene, a kit laid out off to the side) the world floor z = 0 (2026-12-18: kit pieces kept their
     import height: a bin floated 0.4 m, a lamp sank 1.8 m)."""
-    sc = bpy.context.scene
-    dg = bpy.context.evaluated_depsgraph_get()
+    from .motion import surface_under
     skip = {o.name} | {c.name for c in o.children_recursive}
     t = o.matrix_world.translation
-    origin = Vector((t.x, t.y, max(bottom, t.z) + 50.0))
-    for _ in range(12):
-        hit, p, _n, _i, ob, _m = sc.ray_cast(dg, origin, Vector((0, 0, -1)), distance=1000.0)
-        if not hit:
-            break
-        if ob.name not in skip and not ob.name.startswith(("ImagineArt cutout", "IA Look", "IA FX", "IA Crowd")) \
-                and not ob.hide_render:
-            return p.z, f"{ob.name}"
-        origin = p + Vector((0, 0, -0.001))
-    return 0.0, "the ground (z 0)"
+    on = surface_under(Vector((t.x, t.y, max(bottom, t.z))), lambda ob: ob.hide_render or ob.name in skip or
+                       ob.name.startswith(("ImagineArt cutout", "IA Look", "IA FX", "IA Crowd")))
+    return on or (0.0, "the ground (z 0)")
 
 
 def model_prep(args):

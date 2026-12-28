@@ -765,18 +765,10 @@ def _set_size(objs, size):
 
 def _ground_point(loc, objs):
     """The surface under `loc` (ignoring the new objects): where a model should stand."""
-    sc = bpy.context.scene
-    dg = bpy.context.evaluated_depsgraph_get()
+    from .motion import surface_under
     skip = set(objs)
-    origin = Vector((loc.x, loc.y, loc.z + 50.0))
-    for _ in range(8):
-        hit, p, _n, _i, ob, _m = sc.ray_cast(dg, origin, Vector((0, 0, -1)), distance=500.0)
-        if not hit:
-            return loc
-        if ob.name not in skip and not ob.name.startswith("ImagineArt cutout"):
-            return Vector((loc.x, loc.y, p.z))
-        origin = p + Vector((0, 0, -0.001))
-    return loc
+    on = surface_under(loc, lambda o: o.name in skip or o.name.startswith("ImagineArt cutout"))
+    return Vector((loc.x, loc.y, on[0])) if on else loc
 
 
 def _set_height(objs, height):

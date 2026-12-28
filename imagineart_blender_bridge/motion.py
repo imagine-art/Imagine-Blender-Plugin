@@ -126,20 +126,49 @@ def _extend_end(end):
     return False
 
 
-def _ground(o_skip, p, fallback):
-    """Height of the surface under p (ray straight down), skipping the moving objects themselves."""
+def _touching(dg, p, ignored):
+    """(z, name) of a surface within 2 mm of p, or None. An object standing on it hides it from a scene ray."""
+    up = Vector((0, 0, 0.002))
+    for o in bpy.context.scene.objects:
+        if o.type != 'MESH' or ignored(o) or not o.visible_get():
+            continue
+        ev = o.evaluated_get(dg)
+        inv = ev.matrix_world.inverted_safe()
+        a, b = inv @ (p + up), inv @ (p - up)
+        if (b - a).length > 0:
+            hit, q, _n, _i = ev.ray_cast(a, b - a, distance=(b - a).length)
+            if hit:
+                return (ev.matrix_world @ q).z, o.name
+    return None
+
+
+def surface_under(at, ignored):
+    """(z, name) of the surface that something at `at` stands on, or None. ignored(object) -> True for what does not
+    count. Under a roof, a ceiling or a bridge it is the floor below; when `at` is inside the ground (the nearest
+    surface above it faces up) it is the top of that ground."""
     sc = bpy.context.scene
     dg = bpy.context.evaluated_depsgraph_get()
-    origin = Vector((p.x, p.y, p.z + 50.0))
-    for _ in range(8):
-        hit, loc, _n, _i, ob, _m = sc.ray_cast(dg, origin, Vector((0, 0, -1)), distance=500.0)
+    origin = Vector((at.x, at.y, at.z + 50.0))
+    buried = None
+    for _ in range(64):
+        hit, p, n, _i, ob, _m = sc.ray_cast(dg, origin, Vector((0, 0, -1)), distance=500.0)
         if not hit:
-            return fallback
-        if ob is not None and (ob.original in o_skip or ob.original.name.startswith("IA Path ")):
-            origin = loc - Vector((0, 0, 1e-3))
-            continue
-        return loc.z
-    return fallback
+            break
+        found = (p.z, ob.name)
+        if ignored(ob.original):
+            found = _touching(dg, p, ignored) if n.z < 0 and p.z <= at.z + 0.01 else None
+        if found and found[0] <= at.z + 0.01:
+            return buried or found
+        if found:
+            buried = found if n.z > 0 else None
+        origin = p - Vector((0, 0, 1e-3))
+    return buried
+
+
+def _ground(o_skip, p, fallback):
+    """Height of the surface under p, skipping the moving objects themselves."""
+    on = surface_under(p, lambda o: o in o_skip or o.name.startswith("IA Path "))
+    return on[0] if on else fallback
 
 
 # ---------------- paths ----------------
