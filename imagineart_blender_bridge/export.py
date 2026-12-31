@@ -187,9 +187,10 @@ def _image_missing(img):
 
 # ---------------------------------------------------------------- copies
 def _copy_geometry(picked, apply_mods):
-    """[(source label, mesh copy, matrix_world, material list)] with linked copies for instances."""
+    """[(source label, mesh copy, matrix_world, material list)] with linked copies for instances, and the picked
+    objects that gave at least one of them."""
     dg = bpy.context.evaluated_depsgraph_get()
-    cache, out = {}, []
+    cache, out, used = {}, [], set()
     chosen = {o.original for o in picked}
 
     def mats_of(ev):
@@ -210,14 +211,27 @@ def _copy_geometry(picked, apply_mods):
             par = inst.parent.original if inst.parent else None
             if par not in chosen or ob.type not in GEOM:
                 continue
+            used.add(par)
             key = ("i", ob.data.as_pointer() if ob.data else ob.original.name, apply_mods)
             out.append((f"{par.name}/{ob.original.name}", mesh_for(ob, key), inst.matrix_world.copy(), mats_of(ob)))
         else:
             if ob.original not in chosen or ob.type not in GEOM:
                 continue
+            used.add(ob.original)
             key = ("o", ob.original.name, apply_mods)
             out.append((ob.original.name, mesh_for(ob, key), ob.matrix_world.copy(), mats_of(ob)))
-    return out
+    return out, used
+
+
+def _why_left_out(o):
+    """Why a picked object gave nothing to export, in words that say what to do about it."""
+    if bpy.context.view_layer.objects.get(o.name) is not o:
+        return "is not in this scene's view layer (or its collection is excluded)"
+    if not o.visible_get():
+        return "is hidden: show it in the viewport first"
+    if o.children:
+        return f"has no geometry of its own ({o.type.lower()}): name its children instead"
+    return f"has no geometry ({o.type.lower()})"
 
 
 def _decimate(tmp, obj, ratio):
@@ -455,10 +469,14 @@ def export_scene(args):
     tmp = bpy.data.scenes.new(TMP_SCENE)
     made_objs, made_meshes, made_mats, made_imgs = [], [], [], []
     try:
-        geo = _copy_geometry(picked, apply_mods)
+        geo, used = _copy_geometry(picked, apply_mods)
+        left_out = [f"{o.name} {_why_left_out(o)}" for o in dict.fromkeys(picked) if o not in used]
         made_meshes += list({id(g[1]): g[1] for g in geo}.values())
         if not geo:
-            raise RuntimeError("the picked objects have no geometry to export")
+            raise RuntimeError("the picked objects have no geometry to export: " + "; ".join(left_out[:20]))
+        warnings += [f"not exported: {why}" for why in left_out[:20]]
+        if len(left_out) > 20:
+            warnings.append(f"not exported: {len(left_out) - 20} more objects")
         # clean, unique names (objects, meshes, materials), holding any user datablock already named that
         taken_o, taken_m = set(), set()
         mat_copy = {}
